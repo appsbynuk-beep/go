@@ -3,7 +3,40 @@
   'use strict';
 
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const rp = (n) => { const v = Math.round(Number(n) || 0); return (v < 0 ? '−Rp ' : 'Rp ') + Math.abs(v).toLocaleString('id-ID'); };
+  let CUR = 'Rp';
+  const rp = (n) => { const v = Math.round(Number(n) || 0); return (v < 0 ? `−${CUR} ` : `${CUR} `) + Math.abs(v).toLocaleString('id-ID'); };
+  const setCurrency = (sym) => { if (sym) CUR = sym; };
+  const curSymbol = () => CUR;
+
+  /* Theme: one main colour (shades are derived) + a heading font from Google Fonts. */
+  const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+  const mix = (a, b, t) => '#' + a.map((x, i) => Math.round(x + (b[i] - x) * t).toString(16).padStart(2, '0')).join('');
+  function applyTheme(t) {
+    if (!t) return;
+    const r = document.documentElement.style;
+    if (/^#[0-9a-f]{6}$/i.test(t.color || '')) {
+      const c = hex(t.color); const k = [0, 0, 0]; const w = [255, 255, 255];
+      r.setProperty('--burgundy', t.color);
+      r.setProperty('--burgundy-dark', mix(c, k, 0.32));
+      r.setProperty('--burgundy-2', mix(c, w, 0.16));
+      r.setProperty('--burgundy-soft', mix(c, w, 0.86));
+      r.setProperty('--paper', mix(c, w, 0.93));
+      r.setProperty('--grid', `rgba(${c.join(',')}, .07)`);
+      r.setProperty('--ink', mix(c, k, 0.55));
+      r.setProperty('--ink-2', mix(c, [90, 90, 90], 0.45));
+      r.setProperty('--muted', mix(c, [150, 150, 150], 0.6));
+      document.querySelector('meta[name="theme-color"]')?.setAttribute('content', t.color);
+    }
+    if (t.font) {
+      const id = 'theme-font';
+      const href = `https://fonts.googleapis.com/css2?family=${encodeURIComponent(t.font).replace(/%20/g, '+')}:wght@500;600;700&display=swap`;
+      let l = document.getElementById(id);
+      if (t.font === 'Fredoka') { l?.remove(); r.removeProperty('--display'); return; }
+      if (!l) { l = document.createElement('link'); l.id = id; l.rel = 'stylesheet'; document.head.appendChild(l); }
+      if (l.href !== href) l.href = href;
+      r.setProperty('--display', `'${t.font}', 'Fredoka', 'Nunito', system-ui, sans-serif`);
+    }
+  }
   const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
   const MONTHS_LONG = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
   function fmtDate(d) {
@@ -167,20 +200,41 @@
   }
 
   /** Bind an image file input to a preview element; validates type & size. */
+  /* Big phone photos are resized in the browser before upload (max 2000 px, JPEG),
+     so uploads stay small and fast and fit every hosting limit. Logos/QRIS keep their format. */
+  const MAX_SEND = 4 * 1024 * 1024;
+  async function shrinkImage(f) {
+    if (f.size <= 1.5 * 1024 * 1024) return f;
+    try {
+      const bmp = await createImageBitmap(f);
+      const scale = Math.min(1, 2000 / Math.max(bmp.width, bmp.height));
+      const c = document.createElement('canvas');
+      c.width = Math.round(bmp.width * scale); c.height = Math.round(bmp.height * scale);
+      const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(bmp, 0, 0, c.width, c.height);
+      for (const q of [0.86, 0.75, 0.6]) {
+        const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', q));
+        if (blob && blob.size <= MAX_SEND) return new File([blob], f.name.replace(/\.(png|webp|jpe?g)$/i, '') + '.jpg', { type: 'image/jpeg' });
+      }
+    } catch { /* fall through: send the original */ }
+    return f;
+  }
   function bindUpload(input, preview, { onFile } = {}) {
-    input.addEventListener('change', () => {
-      const f = input.files[0];
+    input.addEventListener('change', async () => {
+      let f = input.files[0];
       if (!f) return;
       if (!/^image\/(jpeg|png|webp)$/.test(f.type) || !/\.(jpe?g|png|webp)$/i.test(f.name)) { toast('File harus JPG, JPEG, PNG, atau WEBP.', 'bad'); input.value = ''; return; }
-      if (f.size > 5 * 1024 * 1024) { toast('Ukuran file maksimal 5 MB.', 'bad'); input.value = ''; return; }
+      if (f.size > 25 * 1024 * 1024) { toast('Ukuran file terlalu besar (maks 25 MB).', 'bad'); input.value = ''; return; }
+      if (!['logoWide', 'qris'].includes(input.name)) f = await shrinkImage(f);
+      if (f.size > MAX_SEND) { toast('Ukuran gambar maksimal 4 MB. Coba kecilkan dulu.', 'bad'); input.value = ''; return; }
       const url = URL.createObjectURL(f);
-      if (preview) preview.outerHTML = `<img class="thumb" src="${url}" alt="Pratinjau">`;
+      if (preview && preview.isConnected) preview.outerHTML = `<img class="thumb" src="${url}" alt="Pratinjau">`;
+      else if (preview) { const t = input.closest('.upload')?.querySelector('.thumb'); if (t) t.outerHTML = `<img class="thumb" src="${url}" alt="Pratinjau">`; }
       const label = input.closest('.upload')?.querySelector('b');
       if (label) label.textContent = f.name;
       onFile && onFile(f, url);
     });
   }
-  const uploadBox = (name, label, hint = 'JPG, PNG, atau WEBP · maks 5 MB', current = '') => `
+  const uploadBox = (name, label, hint = 'JPG, PNG, atau WEBP · foto besar otomatis dikecilkan', current = '') => `
     <label class="upload">${current ? `<img class="thumb" src="${esc(current)}" alt="">` : `<span class="thumb">${icons.image}</span>`}
       <span><b>${esc(label)}</b><span class="hint">${esc(hint)}</span></span>
       <input type="file" name="${name}" accept="image/jpeg,image/png,image/webp"></label>`;
@@ -235,7 +289,11 @@
     back: `<svg viewBox="0 0 24 24" ${P}><path d="M15 18l-6-6 6-6"/></svg>`,
     gift: `<svg viewBox="0 0 24 24" ${P}><rect x="4" y="9" width="16" height="11" rx="2"/><path d="M3 9h18M12 9v11M12 9c-2-4-6-4-6-1.5S10 9 12 9zm0 0c2-4 6-4 6-1.5S14 9 12 9z"/></svg>`,
     star: `<svg viewBox="0 0 24 24" ${P}><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/></svg>`,
-    send: `<svg viewBox="0 0 24 24" ${P}><path d="M21 3L10 14M21 3l-7 18-4-7-7-4z"/></svg>`
+    send: `<svg viewBox="0 0 24 24" ${P}><path d="M21 3L10 14M21 3l-7 18-4-7-7-4z"/></svg>`,
+    store: `<svg viewBox="0 0 24 24" ${P}><path d="M3 9l1.5-5h15L21 9M3 9h18v2a3 3 0 01-6 0 3 3 0 01-6 0 3 3 0 01-6 0V9zM5 13v7h14v-7M9 20v-5h6v5"/></svg>`,
+    hourglass: `<svg viewBox="0 0 24 24" ${P}><path d="M6 3h12M6 21h12M7 3c0 5 10 5 10 9s-10 4-10 9M17 3c0 5-10 5-10 9"/></svg>`,
+    printer: `<svg viewBox="0 0 24 24" ${P}><path d="M7 9V3h10v6M7 17H5a2 2 0 01-2-2v-4a2 2 0 012-2h14a2 2 0 012 2v4a2 2 0 01-2 2h-2M7 14h10v7H7z"/></svg>`,
+    upload: `<svg viewBox="0 0 24 24" ${P}><path d="M12 16V4M7 9l5-5 5 5M4 20h16"/></svg>`
   };
 
   /** Printable invoice / nota for one order (member or admin view). */
@@ -265,5 +323,8 @@
     document.body.appendChild(w);
   }
 
-  window.UI = { showInvoice, esc, rp, fmtDate, fmtMonth, fmtDateTime, localToday, daysUntil, timeAgo, api, ApiError, toast, dialog, openSheet, closeSheet, sheetBody, setSheetTitle, setErrors, copyText, waLink, debounce, badge, payBadge, loader, empty, pager, bindUpload, uploadBox, download, toCSV, icons, LABEL };
+  /** 1250 → "1,25 kg", 350 → "350 g". */
+  const fmtWeight = (g) => { g = Number(g) || 0; return g >= 1000 ? `${(g / 1000).toLocaleString('id-ID', { maximumFractionDigits: 2 })} kg` : `${g.toLocaleString('id-ID')} g`; };
+
+  window.UI = { setCurrency, curSymbol, applyTheme, fmtWeight, showInvoice, esc, rp, fmtDate, fmtMonth, fmtDateTime, localToday, daysUntil, timeAgo, api, ApiError, toast, dialog, openSheet, closeSheet, sheetBody, setSheetTitle, setErrors, copyText, waLink, debounce, badge, payBadge, loader, empty, pager, bindUpload, uploadBox, download, toCSV, icons, LABEL };
 })();

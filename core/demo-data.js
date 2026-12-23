@@ -8,10 +8,10 @@
     const call = (method, path, body = {}) => core.handle({ method, path, body, query: {}, files: {}, admin: true });
     const day = (offset) => { const d = new Date(); d.setDate(d.getDate() + offset); return d.toISOString().slice(0, 10); };
     const P = async (b) => (await call('POST', '/admin/products', b)).product;
-    const pc = await P({ name: 'Photocard Set Winter', price: 45000, costPrice: 28000, quota: 40, deadline: day(10), eta: 'Akhir Februari', status: 'open', variants: [{ name: 'Ver A' }, { name: 'Ver B' }, { name: 'Ver Lucky', price: 60000 }], description: 'Set 6 photocard glossy dengan sudut rounded.', notes: 'Random member per set. Ver Lucky berisi 1 kartu hologram.' });
-    const plush = await P({ name: 'Mini Plush Keyring', price: 120000, costPrice: 82000, quota: 20, deadline: day(5), eta: 'Pertengahan Maret', status: 'open', variants: [{ name: 'Bear' }, { name: 'Bunny' }], description: 'Plush 10 cm dengan ring gantungan.' });
-    const album = await P({ name: 'Album Spring Edition', price: 285000, costPrice: 210000, quota: null, deadline: day(14), eta: 'Awal Maret', status: 'open', description: 'Album full set + POB random.' });
-    const tote = await P({ name: 'Canvas Tote Bag', price: 95000, costPrice: 55000, quota: 15, deadline: day(-3), status: 'open', description: 'Tote bag kanvas tebal ukuran A3.' });
+    const pc = await P({ name: 'Photocard Set Winter', price: 45000, costPrice: 28000, quota: 40, deadline: day(10), eta: 'Akhir Februari', status: 'open', poDays: 21, weight: 60, category: 'Photocard', batch: 'GO Batch Winter', maxQty: 5, payDeadline: day(20), variants: [{ name: 'Ver A' }, { name: 'Ver B' }, { name: 'Ver Lucky', price: 60000, weight: 80 }], description: 'Set 6 photocard glossy dengan sudut rounded.', notes: 'Random member per set. Ver Lucky berisi 1 kartu hologram.' });
+    const plush = await P({ name: 'Mini Plush Keyring', price: 120000, costPrice: 82000, quota: 20, deadline: day(5), eta: 'Pertengahan Maret', status: 'open', poDays: 30, weight: 150, category: 'Merch', batch: 'GO Batch Winter', variants: [{ name: 'Bear', shopeeVariant: 'Plush Bear' }, { name: 'Bunny', shopeeVariant: 'Plush Bunny' }], description: 'Plush 10 cm dengan ring gantungan.' });
+    const album = await P({ name: 'Album Spring Edition', price: 285000, costPrice: 210000, quota: null, deadline: day(14), eta: 'Awal Maret', status: 'open', poDays: 14, weight: 650, category: 'Album', batch: 'GO Batch Spring', minQty: 1, maxQty: 2, description: 'Album full set + POB random.' });
+    const tote = await P({ name: 'Canvas Tote Bag', price: 95000, costPrice: 55000, quota: 15, deadline: day(-3), status: 'open', category: 'Merch', batch: 'GO Batch Winter', description: 'Tote bag kanvas tebal ukuran A3.' });
     for (const [p, key] of [[pc, 'cards'], [plush, 'plush'], [album, 'album'], [tote, 'tote']]) if (images[key]) { const x = store.get('products', p.id); store.put('products', { ...x, image: images[key] }); }
 
     const O = async (b, daysAgo) => {
@@ -47,6 +47,9 @@
     await E({ date: day(-15), category: 'Ongkir internasional', amount: 85000, note: 'Ongkir batch 1 (Korea → Jakarta)' });
     await E({ date: day(-14), category: 'Biaya tambahan', amount: 25000, note: 'Bubble wrap & box' });
     await E({ date: day(-10), category: 'Ongkir domestik', amount: 18000, productId: album.id, note: 'Kirim ke Mochi' });
+    await E({ date: day(-9), category: 'Biaya admin', amount: 6500, note: 'Biaya transfer antar bank' });
+    const { supplier } = await call('POST', '/admin/suppliers', { name: 'Seoul Merch Supply (contoh)', contact: '@seoulmerch', note: 'Supplier photocard & plush' });
+    await call('POST', '/admin/purchases', { supplierId: supplier.id, productId: plush.id, date: day(-12), qty: 5, unitCost: 82000, paid: 250000, note: 'Batch 1' });
     return true;
   }
   return { buildDemo };

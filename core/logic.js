@@ -16,9 +16,9 @@
 
   const ORDER_STATUSES = ['Pending', 'Confirmed', 'Paid', 'Ordered', 'Shipped', 'Arrived', 'Completed', 'Cancelled'];
   const SHIP_STATUSES = ['Belum dikirim', 'Dikemas', 'Dikirim', 'Dalam perjalanan', 'Diterima'];
-  const PAY_TYPES = ['DP', 'Pelunasan', 'Lunas', 'Lainnya'];
+  const PAY_TYPES = ['DP', 'Pelunasan', 'Lunas', 'Lainnya', 'Refund'];
   const PAY_STATUSES = ['confirmed', 'pending', 'rejected'];
-  const EXPENSE_CATS = ['Modal produk', 'Ongkir internasional', 'Ongkir domestik', 'Biaya tambahan', 'Lainnya'];
+  const EXPENSE_CATS = ['Modal produk', 'Ongkir internasional', 'Ongkir domestik', 'Biaya tambahan', 'Biaya admin', 'Lainnya'];
   const PRODUCT_STATUSES = ['open', 'closed', 'soldout'];
   // Courier codes follow the RajaOngkir (Komerce) tracking API.
   const COURIERS = [
@@ -63,11 +63,19 @@
       { q: 'Bagaimana cara cek status pesanan & resi?', a: 'Buka menu Cek Pesanan dan masukkan Order ID + 4 digit terakhir nomor WhatsApp kamu. Nomor resi bisa dilacak di menu Cek Resi.' },
       { q: 'Kapan barang sampai?', a: 'Estimasi tiba tertulis di setiap produk. Kami akan update status pesananmu setiap ada perkembangan.' }
     ],
+    currency: 'IDR',
+    theme: { color: '#6E2139', font: 'Fredoka' },
+    adminProfile: { displayName: 'Admin', contact: '', email: '' },
+    shopeeNoteDefault: 'Silakan checkout lewat link Shopee ini dengan variasi: {variasi} ya ♡',
+    shopeeTemplate: 'Halo {nama}! ♡\nPembayaran order {order} sudah kami konfirmasi, terima kasih!\n\nLink checkout Shopee kamu:\n{linkshopee}\n\n{keterangan}\n\nSetelah checkout, konfirmasi lewat menu Cek Pesanan ya: {link}',
     reminderTemplate: 'Halo {nama}! ♡\nIni pengingat dari {go} untuk order {order}.\n\nTotal: {total}\nSudah dibayar: {dibayar}\nSisa tagihan: {sisa}\n\nPembayaran & upload bukti bisa lewat menu Cek Pesanan: {link}\nTerima kasih!'
   };
 
+  const CURRENCIES = { IDR: 'Rp', MYR: 'RM', SGD: 'S$', USD: '$', PHP: '₱', THB: '฿' };
+  const THEME_FONTS = ['Fredoka', 'Nunito', 'Quicksand', 'Poppins', 'Baloo 2', 'Comfortaa', 'Playfair Display'];
   function createCore(opts) {
     const store = opts.store;
+    const cur = (n) => `${CURRENCIES[(settings().currency || 'IDR')] || 'Rp'} ${Math.round(Number(n) || 0).toLocaleString('id-ID')}`;
     const TZ = opts.timezone || 'Asia/Jakarta';
     const saveFile = opts.saveFile || (async () => { throw new ApiError(400, 'Upload tidak tersedia.'); });
     const removeFile = opts.removeFile || (() => {});
@@ -172,6 +180,46 @@
       }
       return n;
     }
+    function grams(v, label) {
+      if (v === '' || v == null) return null;
+      const n = Number(String(v).replace(/[^\d.]/g, ''));
+      if (!Number.isFinite(n) || n < 0 || n > 1000000) throw new ApiError(422, `${label} harus angka dalam gram.`);
+      return Math.round(n);
+    }
+    /** Weight (grams) of one order line, from the product's current data. */
+    function lineWeight(i) {
+      const p = store.get('products', i.productId);
+      const v = p && (p.variants || []).find((x) => x.name === i.variant);
+      const w = (v && v.weight != null ? v.weight : null) ?? (p ? p.weight : null) ?? i.weight ?? 0;
+      return (Number(w) || 0) * i.qty;
+    }
+    const orderWeight = (o) => sum(o.items, lineWeight);
+    function fillTpl(t, map) { return String(t || '').replace(/\{(\w+)\}/g, (m, k) => (map[k] ?? m)); }
+    /** "Plush Bear ×2, Photocard Ver A ×1" — uses the Shopee variation name when set. */
+    function shopeeVariations(o) {
+      return o.items.map((i) => {
+        const p = store.get('products', i.productId);
+        const vr = p && (p.variants || []).find((x) => x.name === i.variant);
+        return `${(vr && vr.shopeeVariant) || (i.variant ? `${i.name} ${i.variant}` : i.name)} ×${i.qty}`;
+      }).join(', ');
+    }
+    /**
+     * Shopee checkout for one order. The admin sends a checkout link (+ note) per order after
+     * confirming the payment; the member then checks out and confirms it in Cek Pesanan.
+     * Returns null for orders where it doesn't apply yet (nothing paid and no link sent).
+     */
+    function shopeeInfo(o, v) {
+      const sh = o.shopee || {};
+      if (o.status === 'Cancelled' && !sh.link) return null;
+      if (!sh.link && !(v.paid > 0)) return null;
+      const state = sh.done ? 'done' : sh.link ? 'sent' : 'waiting';
+      return {
+        state, link: sh.link || '', note: sh.note || '', sentAt: sh.sentAt || null,
+        done: !!sh.done, orderNo: sh.orderNo || '', doneAt: sh.at || null, doneBy: sh.by || '',
+        suggestedNote: fillTpl(settings().shopeeNoteDefault, { variasi: shopeeVariations(o), nama: firstName(o.memberName), order: o.id })
+      };
+    }
+    const SHOPEE_LABEL = { done: 'Sudah CO', sent: 'Link terkirim, belum CO', waiting: 'Belum dikirim link' };
     function productView(p, admin) {
       const sold = soldQty(p.id);
       const remaining = p.quota == null ? null : Math.max(0, p.quota - sold);
@@ -183,10 +231,17 @@
       const out = {
         id: p.id, name: p.name, image: p.image || null, description: p.description || '', notes: p.notes || '',
         price: p.price, variants: p.variants || [], quota: p.quota, remaining, sold, deadline: p.deadline || null,
-        eta: p.eta || '', status, statusReason: reason, sortOrder: p.sortOrder || 0
+        eta: p.eta || '', status, statusReason: reason, sortOrder: p.sortOrder || 0,
+        poDays: p.poDays ?? null, weight: p.weight ?? null,
+        category: p.category || '', batch: p.batch || '', minQty: p.minQty ?? null, maxQty: p.maxQty ?? null, payDeadline: p.payDeadline || null,
+        participants: participantsOf(p.id)
       };
+      if (!admin) out.variants = out.variants.map((v) => ({ name: v.name, price: v.price, weight: v.weight ?? null }));
       if (admin) Object.assign(out, { costPrice: p.costPrice || 0, manualStatus: p.status, createdAt: p.createdAt, updatedAt: p.updatedAt });
       return out;
+    }
+    function participantsOf(pid) {
+      return new Set(store.list('orders').filter((o) => o.status !== 'Cancelled' && o.items.some((i) => i.productId === pid)).map((o) => o.memberId)).size;
     }
     const RANK = { open: 0, soldout: 1, closed: 2 };
     function listProducts(admin) {
@@ -214,10 +269,21 @@
         if (seen.has(vn.toLowerCase())) throw new ApiError(422, `Variasi "${vn}" ditulis dua kali.`);
         seen.add(vn.toLowerCase());
         const vp = v.price === '' || v.price == null ? null : money(v.price, `Harga variasi ${vn}`);
-        variants.push({ name: vn, price: vp });
+        const vw = grams(v.weight, `Berat variasi ${vn}`);
+        variants.push({ name: vn, price: vp, weight: vw, shopeeVariant: str(v.shopeeVariant, 80) });
       }
+      const minQty = intOrNull(b.minQty, 'Minimum order');
+      const maxQty = intOrNull(b.maxQty, 'Maksimum order');
+      if (minQty != null && minQty < 1) throw new ApiError(422, 'Minimum order minimal 1.', { minQty: 'Minimal 1' });
+      if (maxQty != null && maxQty < 1) throw new ApiError(422, 'Maksimum order minimal 1.', { maxQty: 'Minimal 1' });
+      if (minQty != null && maxQty != null && maxQty < minQty) throw new ApiError(422, 'Maksimum order tidak boleh lebih kecil dari minimum.', { maxQty: 'Lebih kecil dari minimum' });
+      const payDeadline = str(b.payDeadline, 10) || null;
+      if (payDeadline && !isDate(payDeadline)) throw new ApiError(422, 'Format deadline pembayaran tidak valid.', { payDeadline: 'Tanggal tidak valid' });
+      const poDays = b.poDays === '' || b.poDays == null ? null : Number(b.poDays);
+      if (poDays != null && (!Number.isInteger(poDays) || poDays < 0 || poDays > 365)) throw new ApiError(422, 'Lama PO harus angka 0–365 hari.', { poDays: 'Angka 0–365' });
       return {
-        name, price, costPrice, quota, deadline, status, variants,
+        name, price, costPrice, quota, deadline, status, variants, poDays, weight: grams(b.weight, 'Berat produk'),
+        category: str(b.category, 60), batch: str(b.batch, 80), minQty, maxQty, payDeadline,
         description: str(b.description, 4000), notes: str(b.notes, 2000), eta: str(b.eta, 80),
         sortOrder: Number.isFinite(Number(b.sortOrder)) ? Number(b.sortOrder) : (existing ? existing.sortOrder : 0)
       };
@@ -281,11 +347,11 @@
         if (v.quota != null && uses.length >= v.quota) bad('Kuota voucher sudah habis.');
         if (v.oncePerMember && username && uses.some((o) => o.username.toLowerCase() === String(username).replace(/^@/, '').toLowerCase())) bad('Voucher ini sudah pernah kamu pakai.');
       }
-      if (v.minOrder && itemsTotal < v.minOrder) bad(`Minimal belanja Rp ${v.minOrder.toLocaleString('id-ID')} untuk voucher ini.`);
+      if (v.minOrder && itemsTotal < v.minOrder) bad(`Minimal belanja ${cur(v.minOrder)} untuk voucher ini.`);
       let discount = v.type === 'percent' ? Math.floor((itemsTotal * v.value) / 100) : v.value;
       if (v.maxDiscount) discount = Math.min(discount, v.maxDiscount);
       discount = Math.max(0, Math.min(discount, itemsTotal));
-      return { code, discount, label: v.type === 'percent' ? `${v.value}%` : `Rp ${v.value.toLocaleString('id-ID')}` };
+      return { code, discount, label: v.type === 'percent' ? `${v.value}%` : `${cur(v.value)}` };
     }
     function voucherInput(b, existingId) {
       const code = normCode(b.code);
@@ -322,25 +388,36 @@
     const paymentsOf = (orderId) => store.list('payments').filter((p) => p.orderId === orderId);
     function orderMoney(o) {
       const pays = paymentsOf(o.id);
-      const paid = sum(pays.filter((p) => p.status === 'confirmed'), (p) => p.amount);
+      const paid = sum(pays.filter((p) => p.status === 'confirmed'), netAmt);
       const remaining = Math.max(0, o.total - paid);
       const paymentStatus = o.total > 0 && paid >= o.total ? 'Paid' : paid > 0 ? 'Partial' : (o.total === 0 ? 'Paid' : 'Unpaid');
       return { ...o, paid, remaining, overpaid: Math.max(0, paid - o.total), paymentStatus, pendingPayments: pays.filter((p) => p.status === 'pending').length };
     }
+    const netAmt = (p) => (p.type === 'Refund' ? -p.amount : p.amount);
     function paymentView(p, withOrder = true) {
       const o = withOrder ? store.get('orders', p.orderId) : null;
       return { ...p, memberName: o ? o.memberName : p.memberName || '', username: o ? o.username : '' };
     }
+    /** Earliest payment deadline among the order's products, and whether it has passed while unpaid. */
+    function payDeadlineOf(o, v) {
+      const ds = o.items.map((i) => store.get('products', i.productId)?.payDeadline).filter(Boolean).sort();
+      const d = ds[0] || null;
+      return { payDeadline: d, overdue: !!d && v.remaining > 0 && o.status !== 'Cancelled' && today() > d };
+    }
     function orderView(o, { admin = true } = {}) {
       const v = orderMoney(o);
+      Object.assign(v, payDeadlineOf(o, v));
       const pays = paymentsOf(o.id).sort((a, b) => String(a.date).localeCompare(String(b.date)) || String(a.createdAt).localeCompare(String(b.createdAt)));
-      if (admin) return { ...v, payments: pays };
+      const shopee = shopeeInfo(o, v);
+      if (admin) return { ...v, payments: pays, weight: orderWeight(o), memberAddress: store.get('members', o.memberId)?.address || '',
+        shopee: shopee || { state: 'none', link: '', note: '', sentAt: null, done: false, orderNo: '', doneAt: null, doneBy: '', suggestedNote: fillTpl(settings().shopeeNoteDefault, { variasi: shopeeVariations(o), nama: firstName(o.memberName), order: o.id }) } };
       return {
         id: v.id, memberName: v.memberName, username: v.username, items: v.items.map(({ cost, ...it }) => it),
         itemsTotal: v.itemsTotal, discount: v.discount || 0, voucherCode: v.voucherCode || '', shippingFee: v.shippingFee, extraFee: v.extraFee, total: v.total,
         canReview: REVIEWABLE.includes(v.status) && !store.list('testimonials').some((t) => t.orderId === v.id),
         hasReview: store.list('testimonials').some((t) => t.orderId === v.id),
-        paid: v.paid, remaining: v.remaining, paymentStatus: v.paymentStatus, status: v.status,
+        paid: v.paid, remaining: v.remaining, paymentStatus: v.paymentStatus, status: v.status, weight: orderWeight(o), payDeadline: v.payDeadline, overdue: v.overdue, overpaid: v.overpaid,
+        shopee: shopee && shopee.link ? { link: shopee.link, note: shopee.note, sentAt: shopee.sentAt, done: shopee.done, orderNo: shopee.orderNo, doneAt: shopee.doneAt } : null,
         shipping: v.shipping, history: v.history, createdAt: v.createdAt, updatedAt: v.updatedAt,
         payments: pays.map((p) => ({ amount: p.amount, date: p.date, type: p.type, status: p.status }))
       };
@@ -353,7 +430,7 @@
     }
 
     /** Validate item rows; prices come from the product, never from the client. */
-    function buildItems(raw, { excludeOrderId = null, publicOrder = false, keepPricesFrom = null } = {}) {
+    function buildItems(raw, { excludeOrderId = null, publicOrder = false, keepPricesFrom = null, username = '' } = {}) {
       const rows = parseJsonField(raw, []);
       if (!Array.isArray(rows) || !rows.length) throw new ApiError(422, 'Pilih minimal satu produk.', { items: 'Pilih minimal satu produk' });
       if (rows.length > 30) throw new ApiError(422, 'Maksimal 30 item per order.');
@@ -383,6 +460,11 @@
       });
       for (const [pid, qty] of Object.entries(qtyByProduct)) {
         const p = store.get('products', pid);
+        if (publicOrder && p.minQty != null && qty < p.minQty) throw new ApiError(422, `Minimum order ${p.name} adalah ${p.minQty} pcs.`, { items: `Minimal ${p.minQty} pcs` });
+        if (publicOrder && p.maxQty != null) {
+          const mine = username ? sum(store.list('orders').filter((o) => o.status !== 'Cancelled' && o.id !== excludeOrderId && o.username.toLowerCase() === username.toLowerCase()), (o) => sum(o.items.filter((i) => i.productId === pid), (i) => i.qty)) : 0;
+          if (qty + mine > p.maxQty) throw new ApiError(422, `Maksimum ${p.name} adalah ${p.maxQty} pcs per orang${mine ? ` (kamu sudah memesan ${mine})` : ''}.`, { items: `Maksimal ${p.maxQty} pcs per orang` });
+        }
         if (p.quota != null) {
           const left = p.quota - soldQty(pid, excludeOrderId);
           if (qty > left) throw new ApiError(422, `Kuota ${p.name} tinggal ${Math.max(0, left)}.`, { items: `Sisa kuota ${p.name}: ${Math.max(0, left)}` });
@@ -419,12 +501,12 @@
       let link = str(b.orderLink, 500);
       if (link && !/^https?:\/\//i.test(link)) errors.orderLink = 'Link harus diawali http:// atau https://';
       if (Object.keys(errors).length) throw new ApiError(422, 'Periksa kembali data yang ditandai.', errors);
-      const pre = buildItems(b.items, { publicOrder: !admin }); // validate before saving any file
+      const pre = buildItems(b.items, { publicOrder: !admin, username }); // validate before saving any file
       if (str(b.voucherCode, 30)) evalVoucher(b.voucherCode, sum(pre, (x) => x.subtotal), { username });
       const proof = files && files.orderProof ? await saveFile('private', files.orderProof, 'Bukti order') : null;
       try {
         return store.batch(() => {
-          const items = buildItems(b.items, { publicOrder: !admin }); // re-check quota after upload
+          const items = buildItems(b.items, { publicOrder: !admin, username }); // re-check quota after upload
           const shippingFee = admin ? money(b.shippingFee, 'Ongkir') : 0;
           const extraFee = admin ? money(b.extraFee, 'Biaya tambahan') : 0;
           const status = admin && ORDER_STATUSES.includes(b.status) ? b.status : 'Pending';
@@ -441,7 +523,7 @@
             history: [], createdAt: nowIso(), updatedAt: nowIso(), source: admin ? 'admin' : 'member'
           };
           pushHistory(o, admin ? 'Order dibuat oleh admin' : 'Order dikirim oleh member');
-          if (vc) pushHistory(o, `Voucher ${vc.code} dipakai (potongan Rp ${discount.toLocaleString('id-ID')})`);
+          if (vc) pushHistory(o, `Voucher ${vc.code} dipakai (potongan ${cur(discount)})`);
           store.put('orders', o);
           if (!admin) notify('order', `Order baru ${o.id} dari ${name} (@${username})`, o.id);
           return { order: orderView(o, { admin }), newMember: isNew };
@@ -490,7 +572,7 @@
         upd.status = b.status;
         pushHistory(upd, `Status diubah: ${o.status} → ${b.status}${b.statusNote ? ` (${str(b.statusNote, 200)})` : ''}`);
       }
-      if (b.items !== undefined && upd.total !== o.total) pushHistory(upd, `Order diperbarui, total menjadi Rp ${upd.total.toLocaleString('id-ID')}`);
+      if (b.items !== undefined && upd.total !== o.total) pushHistory(upd, `Order diperbarui, total menjadi ${cur(upd.total)}`);
       upd.updatedAt = nowIso();
       return upd;
     }
@@ -500,6 +582,10 @@
       const upd = { ...o, shipping: sh };
       const changes = [];
       if (b.courier !== undefined) sh.courier = str(b.courier, 60);
+      if (b.recipientName !== undefined) sh.recipientName = str(b.recipientName, 80);
+      if (b.recipientPhone !== undefined) sh.recipientPhone = str(b.recipientPhone, 30);
+      if (b.address !== undefined) sh.address = str(b.address, 500);
+      if (b.fee !== undefined) { upd.shippingFee = money(b.fee, 'Ongkir'); upd.total = upd.itemsTotal - (upd.discount || 0) + upd.shippingFee + (upd.extraFee || 0); }
       if (b.resi !== undefined) {
         const r = str(b.resi, 80);
         if (r !== (o.shipping?.resi || '') && r) changes.push(`Nomor resi: ${r}${sh.courier ? ` (${sh.courier})` : ''}`);
@@ -533,11 +619,17 @@
       const type = PAY_TYPES.includes(b.type) ? b.type : 'Lainnya';
       return { amount, date, type, method: str(b.method, 60), note: str(b.note, 500) };
     }
-    function checkNotOverpay(order, amount, excludePaymentId) {
-      const paidOther = sum(paymentsOf(order.id).filter((p) => p.status === 'confirmed' && p.id !== excludePaymentId), (p) => p.amount);
+    /** Payments over the bill are allowed only when the admin explicitly records an overpayment. */
+    function checkNotOverpay(order, amount, excludePaymentId, { allow = false, type = '' } = {}) {
+      const paidOther = sum(paymentsOf(order.id).filter((p) => p.status === 'confirmed' && p.id !== excludePaymentId), netAmt);
+      if (type === 'Refund') {
+        if (amount > paidOther) throw new ApiError(422, `Refund melebihi uang yang sudah diterima (${cur(Math.max(0, paidOther))}).`, { amount: 'Melebihi uang diterima' });
+        return;
+      }
       const left = order.total - paidOther;
-      if (amount > left) throw new ApiError(422, `Nominal melebihi sisa tagihan (Rp ${Math.max(0, left).toLocaleString('id-ID')}).`, { amount: 'Melebihi sisa tagihan' });
+      if (amount > left && !allow) throw new ApiError(422, `Nominal melebihi sisa tagihan (${cur(Math.max(0, left))}).`, { amount: 'Melebihi sisa tagihan', overpay: String(amount - Math.max(0, left)) });
     }
+    const yes = (v) => v === true || v === 'true' || v === '1' || v === 1;
 
     /* ------------------------------------------------------------ */
     /* Recap (all financial numbers are computed here)               */
@@ -572,17 +664,24 @@
       const payments = store.list('payments')
         .filter((p) => inRange(p.date) && ordersById[p.orderId] && (!productId || ordersById[p.orderId].items.some((i) => i.productId === productId)));
       const confirmedPays = payments.filter((p) => p.status === 'confirmed' && ordersById[p.orderId].status !== 'Cancelled');
-      const income = Math.round(sum(confirmedPays, (p) => p.amount * share(ordersById[p.orderId])));
+      const income = Math.round(sum(confirmedPays, (p) => netAmt(p) * share(ordersById[p.orderId])));
+      const refunds = payments.filter((p) => p.status === 'confirmed' && p.type === 'Refund');
+      const refundTotal = Math.round(sum(refunds, (p) => p.amount * share(ordersById[p.orderId])));
+      // purchases from suppliers (in range): replace per-item cost for the products they cover
+      const purchases = store.list('purchases').filter((x) => inRange(x.date) && (!productId || x.productId === productId));
+      const purchasedProducts = new Set(purchases.filter((x) => x.productId).map((x) => x.productId));
+      const purchaseTotal = sum(purchases, (x) => x.total);
+      const supplierDebt = sum(purchases, (x) => Math.max(0, x.total - (x.paid || 0)));
 
       const expenses = store.list('expenses').filter((e) => inRange(e.date) && (!productId || e.productId === productId));
       const expByCat = Object.fromEntries(EXPENSE_CATS.map((c) => [c, 0]));
       expenses.forEach((e) => { expByCat[e.category] = (expByCat[e.category] || 0) + e.amount; });
-      const autoCost = sum(active, (o) => sum(lines(o), (i) => (i.cost || 0) * i.qty));
+      const autoCost = sum(active, (o) => sum(lines(o).filter((i) => !purchasedProducts.has(i.productId)), (i) => (i.cost || 0) * i.qty));
 
       const transaksi = sum(active, orderValue);
       const unpaid = Math.round(sum(active, (o) => o.remaining * share(o)));
-      const modal = autoCost + expByCat['Modal produk'];
-      const totalExpense = modal + expByCat['Ongkir internasional'] + expByCat['Ongkir domestik'] + expByCat['Biaya tambahan'] + expByCat['Lainnya'];
+      const modal = autoCost + purchaseTotal + expByCat['Modal produk'];
+      const totalExpense = modal + sum(EXPENSE_CATS.filter((c) => c !== 'Modal produk'), (c) => expByCat[c] || 0);
 
       const payStatus = { Paid: { count: 0, total: 0, paid: 0, remaining: 0 }, Partial: { count: 0, total: 0, paid: 0, remaining: 0 }, Unpaid: { count: 0, total: 0, paid: 0, remaining: 0 } };
       active.forEach((o) => { const s = payStatus[o.paymentStatus]; s.count++; s.total += orderValue(o); s.paid += Math.round(o.paid * share(o)); s.remaining += Math.round(o.remaining * share(o)); });
@@ -594,7 +693,7 @@
       const prodMap = {};
       active.forEach((o) => lines(o).forEach((i) => {
         const r = prodMap[i.productId] || (prodMap[i.productId] = { productId: i.productId, name: i.name, qty: 0, orders: new Set(), value: 0, cost: 0, variants: {} });
-        r.qty += i.qty; r.orders.add(o.id); r.value += i.subtotal; r.cost += (i.cost || 0) * i.qty;
+        r.qty += i.qty; r.orders.add(o.id); r.value += i.subtotal; r.cost += (i.cost || 0) * i.qty; r.weight = (r.weight || 0) + lineWeight(i);
         const vk = i.variant || '—'; r.variants[vk] = (r.variants[vk] || 0) + i.qty;
       }));
       const prodExpense = {};
@@ -602,7 +701,8 @@
       const byProduct = Object.values(prodMap).map((r) => {
         const p = store.get('products', r.productId);
         const extra = prodExpense[r.productId] || 0;
-        return { productId: r.productId, name: p ? p.name : r.name, qty: r.qty, orders: r.orders.size, value: r.value, cost: r.cost, expenses: extra, profit: r.value - r.cost - extra, variants: Object.entries(r.variants).map(([name, qty]) => ({ name, qty })) };
+        const cost = purchasedProducts.has(r.productId) ? sum(purchases.filter((x) => x.productId === r.productId), (x) => x.total) : r.cost;
+        return { productId: r.productId, name: p ? p.name : r.name, category: p ? p.category || '' : '', batch: p ? p.batch || '' : '', poDays: p ? p.poDays ?? null : null, weight: r.weight || 0, qty: r.qty, orders: r.orders.size, participants: participantsOf(r.productId), value: r.value, cost, expenses: extra, profit: r.value - cost - extra, variants: Object.entries(r.variants).map(([name, qty]) => ({ name, qty })) };
       }).sort((a, b) => b.value - a.value);
 
       // per member
@@ -611,14 +711,95 @@
         const r = memMap[o.memberId] || (memMap[o.memberId] = { memberId: o.memberId, name: o.memberName, username: o.username, orders: 0, qty: 0, value: 0, paid: 0, remaining: 0 });
         r.orders++; r.qty += sum(lines(o), (i) => i.qty); r.value += orderValue(o); r.paid += Math.round(o.paid * share(o)); r.remaining += Math.round(o.remaining * share(o));
       });
+      // per variation (what to order from the supplier)
+      const varMap = {};
+      active.forEach((o) => lines(o).forEach((i) => {
+        const k = `${i.productId}\u0000${i.variant || ''}`;
+        const r = varMap[k] || (varMap[k] = { productId: i.productId, product: store.get('products', i.productId)?.name || i.name, variant: i.variant || '—', qty: 0, orders: new Set(), members: new Set(), value: 0, weight: 0 });
+        r.qty += i.qty; r.orders.add(o.id); r.members.add(o.memberId); r.value += i.subtotal; r.weight += lineWeight(i);
+      }));
+      const byVariant = Object.values(varMap).map((r) => ({ ...r, orders: r.orders.size, members: r.members.size }))
+        .sort((a, b) => a.product.localeCompare(b.product) || a.variant.localeCompare(b.variant));
+      const shopeeOf = (o) => shopeeInfo(o, o);
+      Object.values(memMap).forEach((r) => {
+        const os = active.filter((o) => o.memberId === r.memberId);
+        r.weight = sum(os, (o) => sum(lines(o), lineWeight));
+        const sh = os.map(shopeeOf).filter(Boolean);
+        r.shopee = sh.length ? `${sh.filter((x) => x.done).length}/${sh.length} sudah CO` : '—';
+        r.contact = os[0] ? os[0].contact : '';
+      });
       const byMember = Object.values(memMap).sort((a, b) => b.value - a.value);
+      const shopeeRows = active.map((o) => ({ o, i: shopeeOf(o) })).filter((x) => x.i).map(({ o, i }) => ({
+        id: o.id, memberName: o.memberName, username: o.username, contact: o.contact,
+        items: lines(o).map((x) => `${x.name}${x.variant ? ` (${x.variant})` : ''} ×${x.qty}`).join(', '),
+        paymentStatus: o.paymentStatus, state: SHOPEE_LABEL[i.state], link: i.link, note: i.note, sentAt: i.sentAt ? dateOfIso(i.sentAt) : '', orderNo: i.orderNo, doneAt: i.doneAt ? dateOfIso(i.doneAt) : ''
+      }));
+      // list order: members × variations (the classic GO recap sheet)
+      const matrixCols = byVariant.map((v) => ({ key: `${v.productId}\u0000${v.variant}`, product: v.product, variant: v.variant }));
+      const mxMap = {};
+      active.forEach((o) => {
+        const r = mxMap[o.memberId] || (mxMap[o.memberId] = { memberId: o.memberId, memberName: o.memberName, username: o.username, contact: o.contact, orderIds: [], cells: {}, qty: 0, total: 0, paid: 0, remaining: 0, weight: 0 });
+        r.orderIds.push(o.id); r.total += orderValue(o); r.paid += Math.round(o.paid * share(o)); r.remaining += Math.round(o.remaining * share(o));
+        lines(o).forEach((i) => { const k = `${i.productId}\u0000${i.variant || '—'}`; r.cells[k] = (r.cells[k] || 0) + i.qty; r.qty += i.qty; r.weight += lineWeight(i); });
+      });
+      const matrixRows = Object.values(mxMap).map((r) => ({ ...r, orderIds: r.orderIds.join(', '), payLabel: r.remaining <= 0 && r.total > 0 ? 'Lunas' : r.paid > 0 ? 'Sebagian' : 'Belum bayar' }))
+        .sort((a, b) => a.memberName.localeCompare(b.memberName));
+      const matrixTotals = Object.fromEntries(matrixCols.map((c) => [c.key, sum(matrixRows, (r) => r.cells[c.key] || 0)]));
+
+      // per day: orders in, money in, money out
+      const dayMap = {};
+      const day = (d) => dayMap[d] || (dayMap[d] = { date: d, orders: 0, qty: 0, transaksi: 0, masuk: 0, keluar: 0 });
+      active.forEach((o) => { const d = day(dateOfIso(o.createdAt)); d.orders++; d.qty += sum(lines(o), (i) => i.qty); d.transaksi += orderValue(o); });
+      confirmedPays.forEach((p) => { day(p.date).masuk += Math.round(netAmt(p) * share(ordersById[p.orderId])); });
+      expenses.forEach((e) => { day(e.date).keluar += e.amount; });
+      purchases.forEach((x) => { day(x.date).keluar += x.total; });
+      const daily = Object.values(dayMap).map((d) => ({ ...d, bersih: d.masuk - d.keluar })).sort((a, b) => b.date.localeCompare(a.date));
+      // weekly (Monday–Sunday)
+      const weekStart = (d) => { const t = new Date(`${d}T00:00:00Z`); const wd = (t.getUTCDay() + 6) % 7; t.setUTCDate(t.getUTCDate() - wd); return t.toISOString().slice(0, 10); };
+      const weekMap = {};
+      daily.forEach((d) => {
+        const k = weekStart(d.date);
+        const w = weekMap[k] || (weekMap[k] = { week: k, until: '', orders: 0, qty: 0, transaksi: 0, masuk: 0, keluar: 0 });
+        const e = new Date(`${k}T00:00:00Z`); e.setUTCDate(e.getUTCDate() + 6); w.until = e.toISOString().slice(0, 10);
+        w.orders += d.orders; w.qty += d.qty; w.transaksi += d.transaksi; w.masuk += d.masuk; w.keluar += d.keluar;
+      });
+      const weekly = Object.values(weekMap).map((w) => ({ ...w, bersih: w.masuk - w.keluar })).sort((a, b) => b.week.localeCompare(a.week));
+      // cash book: every rupiah in and out, oldest first with a running balance
+      const ledger = [];
+      confirmedPays.forEach((p) => ledger.push({ date: p.date, kind: p.type === 'Refund' ? 'Refund ke member' : `Pembayaran ${p.type}`, ref: p.orderId, who: ordersById[p.orderId].memberName, note: p.method || '', masuk: p.type === 'Refund' ? 0 : Math.round(p.amount * share(ordersById[p.orderId])), keluar: p.type === 'Refund' ? Math.round(p.amount * share(ordersById[p.orderId])) : 0 }));
+      expenses.forEach((e) => ledger.push({ date: e.date, kind: e.category, ref: e.productId ? (store.get('products', e.productId)?.name || '') : '', who: '', note: e.note || '', masuk: 0, keluar: e.amount }));
+      purchases.forEach((x) => ledger.push({ date: x.date, kind: 'Pembelian supplier', ref: x.productId ? (store.get('products', x.productId)?.name || '') : x.description, who: store.get('suppliers', x.supplierId)?.name || '', note: x.note || '', masuk: 0, keluar: x.total }));
+      ledger.sort((a, b) => a.date.localeCompare(b.date));
+      let bal = 0; ledger.forEach((l) => { bal += l.masuk - l.keluar; l.saldo = bal; });
+      ledger.reverse();
+
+      // vouchers used in scope
+      const vMap = {};
+      active.filter((o) => o.voucherCode).forEach((o) => {
+        const v = vMap[o.voucherCode] || (vMap[o.voucherCode] = { code: o.voucherCode, uses: 0, members: new Set(), discount: 0, transaksi: 0 });
+        v.uses++; v.members.add(o.memberId); v.discount += o.discount || 0; v.transaksi += o.total;
+      });
+      const vouchersUsed = Object.values(vMap).map((v) => ({ ...v, members: v.members.size })).sort((a, b) => b.uses - a.uses);
+
+      // shipping fees charged to members vs domestic shipping expenses
+      const ongkirRows = active.filter((o) => o.shippingFee > 0 || o.shipping?.resi).map((o) => ({
+        id: o.id, memberName: o.memberName, contact: o.contact, weight: sum(lines(o), lineWeight), ongkir: o.shippingFee || 0,
+        courier: o.shipping?.courier || '', resi: o.shipping?.resi || '', shippingStatus: o.shipping?.status || 'Belum dikirim', paymentStatus: o.paymentStatus
+      }));
+
+      const shipRows = active.map((o) => ({
+        id: o.id, memberName: o.memberName, username: o.username, contact: o.contact,
+        items: lines(o).map((x) => `${x.name}${x.variant ? ` (${x.variant})` : ''} ×${x.qty}`).join(', '),
+        weight: sum(lines(o), lineWeight), address: store.get('members', o.memberId)?.address || '', status: o.status, shippingStatus: o.shipping?.status || 'Belum dikirim', courier: o.shipping?.courier || '', resi: o.shipping?.resi || '', paymentStatus: o.paymentStatus
+      }));
 
       // monthly
       const months = {};
       const mrow = (m) => months[m] || (months[m] = { month: m, orders: 0, transaksi: 0, pemasukan: 0, modal: 0, pengeluaran: 0, profit: 0 });
-      active.forEach((o) => { const r = mrow(dateOfIso(o.createdAt).slice(0, 7)); r.orders++; r.transaksi += orderValue(o); r.modal += sum(lines(o), (i) => (i.cost || 0) * i.qty); });
-      confirmedPays.forEach((p) => { mrow(p.date.slice(0, 7)).pemasukan += Math.round(p.amount * share(ordersById[p.orderId])); });
+      active.forEach((o) => { const r = mrow(dateOfIso(o.createdAt).slice(0, 7)); r.orders++; r.transaksi += orderValue(o); r.modal += sum(lines(o).filter((i) => !purchasedProducts.has(i.productId)), (i) => (i.cost || 0) * i.qty); });
+      confirmedPays.forEach((p) => { mrow(p.date.slice(0, 7)).pemasukan += Math.round(netAmt(p) * share(ordersById[p.orderId])); });
       expenses.forEach((e) => { const r = mrow(e.date.slice(0, 7)); if (e.category === 'Modal produk') r.modal += e.amount; else r.pengeluaran += e.amount; });
+      purchases.forEach((x) => { mrow(x.date.slice(0, 7)).modal += x.total; });
       const monthly = Object.values(months).map((r) => ({ ...r, totalPengeluaran: r.modal + r.pengeluaran, profit: r.pemasukan - r.modal - r.pengeluaran })).sort((a, b) => b.month.localeCompare(a.month));
 
       return {
@@ -629,21 +810,34 @@
           members: new Set(active.map((o) => o.memberId)).size,
           transaksi, pemasukan: income, belumLunas: unpaid,
           modalOtomatis: autoCost, modal, ongkirInternasional: expByCat['Ongkir internasional'], ongkirDomestik: expByCat['Ongkir domestik'],
-          biayaTambahan: expByCat['Biaya tambahan'], lainnya: expByCat['Lainnya'],
+          biayaTambahan: expByCat['Biaya tambahan'], biayaAdmin: expByCat['Biaya admin'] || 0, lainnya: expByCat['Lainnya'],
+          pembelianSupplier: purchaseTotal, utangSupplier: supplierDebt, refund: refundTotal,
+          lebihBayar: sum(active, (o) => o.overpaid || 0), lebihBayarOrders: active.filter((o) => o.overpaid > 0).length,
           ongkirDibayarMember: productId ? 0 : sum(active, (o) => o.shippingFee + o.extraFee),
           diskon: productId ? 0 : sum(active, (o) => o.discount || 0),
           totalPengeluaran: totalExpense,
           profitBersih: income - totalExpense,
           estimasiProfit: transaksi - totalExpense,
-          pendingPayments: payments.filter((p) => p.status === 'pending').length
+          pendingPayments: payments.filter((p) => p.status === 'pending').length,
+          totalWeight: sum(active, (o) => sum(lines(o), lineWeight)),
+          shopeeDone: shopeeRows.filter((x) => x.state === SHOPEE_LABEL.done).length,
+          shopeeSent: shopeeRows.filter((x) => x.state === SHOPEE_LABEL.sent).length,
+          shopeeWaiting: shopeeRows.filter((x) => x.state === SHOPEE_LABEL.waiting).length,
+          ongkirMember: sum(active, (o) => o.shippingFee || 0),
+          ongkirKeluar: expByCat['Ongkir domestik'] || 0,
+          diskonVoucher: sum(active, (o) => o.discount || 0),
+          shipped: shipRows.filter((x) => ['Dikirim', 'Dalam perjalanan', 'Diterima'].includes(x.shippingStatus) || ['Shipped', 'Arrived', 'Completed'].includes(x.status)).length
         },
-        payStatus, statusCount, byProduct, byMember, monthly,
+        payStatus, statusCount, byProduct, byMember, byVariant, shopee: shopeeRows, shipping: shipRows, monthly,
+        matrix: { cols: matrixCols, rows: matrixRows, totals: matrixTotals }, daily, weekly, ledger, vouchersUsed, ongkir: ongkirRows,
         orders: scoped.sort(byNewest).map((o) => ({
           id: o.id, date: dateOfIso(o.createdAt), memberName: o.memberName, username: o.username,
           items: lines(o).map((i) => `${i.name}${i.variant ? ` (${i.variant})` : ''} ×${i.qty}`).join(', '),
-          total: orderValue(o), paid: Math.round(o.paid * share(o)), remaining: Math.round(o.remaining * share(o)), paymentStatus: o.paymentStatus, status: o.status
+          total: orderValue(o), paid: Math.round(o.paid * share(o)), remaining: Math.round(o.remaining * share(o)), paymentStatus: o.paymentStatus, status: o.status,
+          contact: o.contact, voucher: o.voucherCode || '', discount: productId ? 0 : (o.discount || 0), weight: sum(lines(o), lineWeight),
+          shippingStatus: o.shipping?.status || 'Belum dikirim', resi: o.shipping?.resi || '', shopee: (() => { const i = shopeeOf(o); return i ? SHOPEE_LABEL[i.state] : '—'; })()
         })),
-        payments: payments.sort((a, b) => b.date.localeCompare(a.date)).map((p) => ({ id: p.id, date: p.date, orderId: p.orderId, memberName: ordersById[p.orderId].memberName, type: p.type, method: p.method, amount: p.amount, status: p.status })),
+        payments: payments.sort((a, b) => b.date.localeCompare(a.date)).map((p) => ({ id: p.id, date: p.date, orderId: p.orderId, memberName: ordersById[p.orderId].memberName, type: p.type, method: p.method, amount: netAmt(p), status: p.status })),
         expenses: expenses.sort((a, b) => b.date.localeCompare(a.date)).map((e) => ({ ...e, productName: e.productId ? (store.get('products', e.productId)?.name || '(produk dihapus)') : '' }))
       };
     }
@@ -663,7 +857,7 @@
     route('GET', '/public/go', () => {
       const s = settings();
       return {
-        go: { goName: s.goName, tagline: s.tagline, description: s.description, banner: s.banner, contact: s.contact, instagram: s.instagram, paymentInfo: s.paymentInfo, terms: s.terms, logo: s.logo, logoWide: s.logoWide, qris: s.qris, liveTracking: !!(s.trackingKey && trackShipment) },
+        go: { goName: s.goName, tagline: s.tagline, description: s.description, banner: s.banner, contact: s.contact, instagram: s.instagram, paymentInfo: s.paymentInfo, terms: s.terms, logo: s.logo, logoWide: s.logoWide, qris: s.qris, liveTracking: !!(s.trackingKey && trackShipment), currency: s.currency || 'IDR', currencySymbol: CURRENCIES[s.currency || 'IDR'] || 'Rp', theme: s.theme || DEFAULT_SETTINGS.theme },
         products: listProducts(false),
         announcement: (() => {
           const a = s.announcement || {};
@@ -713,6 +907,18 @@
       return o;
     }
     route('POST', '/public/check', (r) => ({ order: orderView(findMemberOrder(r.body), { admin: false }) }), 'public');
+    route('POST', '/public/shopee', (r) => {
+      const o = findMemberOrder(r.body);
+      if (!(o.shopee && o.shopee.link)) throw new ApiError(422, 'Link checkout Shopee belum dikirim admin. Tunggu sebentar ya ♡');
+      const orderNo = str(r.body.orderNo, 40);
+      return store.batch(() => {
+        const upd = { ...o, shopee: { ...o.shopee, done: true, orderNo, at: nowIso(), by: 'member' }, updatedAt: nowIso() };
+        pushHistory(upd, `Member konfirmasi sudah checkout Shopee${orderNo ? ` (no. pesanan ${orderNo})` : ''}`);
+        store.put('orders', upd);
+        notify('shopee', `${o.memberName} sudah checkout Shopee untuk ${o.id}${orderNo ? ` · ${orderNo}` : ''}`, o.id);
+        return { order: orderView(upd, { admin: false }) };
+      });
+    }, 'public');
 
     // Cek resi: only resi numbers that belong to an order of this GO (no personal data exposed).
     route('POST', '/public/track', async (r) => {
@@ -732,14 +938,15 @@
       const o = findMemberOrder(r.body);
       if (o.status === 'Cancelled') throw new ApiError(422, 'Order ini sudah dibatalkan.');
       const d = paymentInput(r.body, o);
+      if (d.type === 'Refund') d.type = 'Lainnya';
       const v = orderMoney(o);
-      if (d.amount > v.remaining) throw new ApiError(422, `Nominal melebihi sisa tagihan (Rp ${v.remaining.toLocaleString('id-ID')}).`, { amount: 'Melebihi sisa tagihan' });
+      if (d.amount > v.remaining) throw new ApiError(422, `Nominal melebihi sisa tagihan (${cur(v.remaining)}).`, { amount: 'Melebihi sisa tagihan' });
       if (!r.files || !r.files.proof) throw new ApiError(422, 'Upload bukti pembayaran.', { proof: 'Bukti pembayaran wajib diupload' });
       const proof = await saveFile('private', r.files.proof, 'Bukti pembayaran');
       return store.batch(() => {
         const p = { id: uid('p'), orderId: o.id, memberId: o.memberId, ...d, proof, status: 'pending', source: 'member', createdAt: nowIso(), updatedAt: nowIso() };
         store.put('payments', p);
-        notify('payment', `Pembayaran ${d.type} Rp ${d.amount.toLocaleString('id-ID')} untuk ${o.id} menunggu konfirmasi`, o.id);
+        notify('payment', `Pembayaran ${d.type} ${cur(d.amount)} untuk ${o.id} menunggu konfirmasi`, o.id);
         return { payment: { amount: p.amount, date: p.date, type: p.type, status: p.status }, order: orderView(store.get('orders', o.id), { admin: false }) };
       });
     }, 'public');
@@ -753,8 +960,21 @@
           orders: rc.summary.orders, cancelled: rc.summary.cancelled, members: store.list('members').length, products: store.list('products').length,
           openProducts: listProducts(true).filter((p) => p.status === 'open').length,
           pemasukan: rc.summary.pemasukan, belumLunas: rc.summary.belumLunas, pengeluaran: rc.summary.totalPengeluaran,
-          profit: rc.summary.profitBersih, estimasiProfit: rc.summary.estimasiProfit, transaksi: rc.summary.transaksi
+          profit: rc.summary.profitBersih, estimasiProfit: rc.summary.estimasiProfit, transaksi: rc.summary.transaksi,
+          modal: rc.summary.modal, completed: rc.statusCount.Completed || 0, pending: rc.summary.pendingPayments, refund: rc.summary.refund, lebihBayar: rc.summary.lebihBayar,
+          waitlist: store.list('waitlist').filter((w) => w.status === 'waiting').length, overdue: store.list('orders').map(orderMoney).filter((o) => payDeadlineOf(o, o).overdue).length
         },
+        chart: (() => {
+          // last 30 days: order value by order date & money in by payment date
+          const days = []; const base = new Date(`${today()}T00:00:00Z`);
+          for (let i = 29; i >= 0; i--) { const d = new Date(base); d.setUTCDate(d.getUTCDate() - i); days.push(d.toISOString().slice(0, 10)); }
+          const idx = Object.fromEntries(days.map((d, i) => [d, i]));
+          const omzet = days.map(() => 0); const masuk = days.map(() => 0); const orderCount = days.map(() => 0);
+          store.list('orders').map(orderMoney).filter((o) => o.status !== 'Cancelled').forEach((o) => { const i = idx[dateOfIso(o.createdAt)]; if (i != null) { omzet[i] += o.total; orderCount[i]++; } });
+          store.list('payments').filter((p) => p.status === 'confirmed').forEach((p) => { const i = idx[p.date]; if (i != null) masuk[i] += netAmt(p); });
+          return { days, omzet, masuk, orders: orderCount };
+        })(),
+        topProducts: rc.byProduct.slice(0, 5).map((p) => ({ name: p.name, qty: p.qty, value: p.value })),
         statusCount: rc.statusCount,
         payStatus: rc.payStatus,
         recentOrders: orders.slice(0, 6),
@@ -864,9 +1084,14 @@
       if (['Paid', 'Partial', 'Unpaid'].includes(q.payment)) rows = rows.filter((o) => o.paymentStatus === q.payment && o.status !== 'Cancelled');
       if (q.payment === 'pending') rows = rows.filter((o) => o.pendingPayments > 0);
       if (q.payment === 'unpaid-all') rows = rows.filter((o) => o.status !== 'Cancelled' && o.remaining > 0);
+      if (q.payment === 'overpaid') rows = rows.filter((o) => o.overpaid > 0);
+      if (q.payment === 'overdue') rows = rows.filter((o) => payDeadlineOf(o, o).overdue);
+      if (q.payment === 'refund') rows = rows.filter((o) => paymentsOf(o.id).some((p) => p.type === 'Refund'));
+      if (q.batch) rows = rows.filter((o) => o.items.some((i) => (store.get('products', i.productId)?.batch || '') === q.batch));
       if (q.productId) rows = rows.filter((o) => o.items.some((i) => i.productId === q.productId));
       if (q.memberId) rows = rows.filter((o) => o.memberId === q.memberId);
       if (SHIP_STATUSES.includes(q.shipping)) rows = rows.filter((o) => (o.shipping?.status || 'Belum dikirim') === q.shipping);
+      if (['waiting', 'sent', 'done'].includes(q.shopee)) rows = rows.filter((o) => o.status !== 'Cancelled' && shopeeInfo(o, o)?.state === q.shopee);
       if (isDate(q.from)) rows = rows.filter((o) => dateOfIso(o.createdAt) >= q.from);
       if (isDate(q.to)) rows = rows.filter((o) => dateOfIso(o.createdAt) <= q.to);
       rows.sort(q.sort === 'oldest' ? (a, b) => -byNewest(a, b) : q.sort === 'remaining' ? (a, b) => b.remaining - a.remaining : byNewest);
@@ -883,6 +1108,36 @@
       return store.batch(() => {
         const upd = updateOrder(o, r.body);
         autoPaid(upd);
+        store.put('orders', upd);
+        return { order: orderView(upd) };
+      });
+    });
+    route('PATCH', '/admin/orders/:id/shopee', (r, prm) => {
+      const o = need('orders', prm.id, 'Order');
+      const b = r.body; const cur = o.shopee || {};
+      const sh = { ...cur };
+      if (b.link !== undefined) {
+        const link = str(b.link, 500);
+        if (link && !/^https:\/\/\S+$/i.test(link)) throw new ApiError(422, 'Link Shopee harus diawali https://', { link: 'Link tidak valid' });
+        sh.link = link;
+      }
+      if (b.note !== undefined) sh.note = str(b.note, 800);
+      if (b.orderNo !== undefined) sh.orderNo = str(b.orderNo, 40);
+      if (b.done !== undefined) {
+        const done = b.done === true || b.done === '1' || b.done === 'true';
+        if (done && !sh.link) throw new ApiError(422, 'Isi link checkout Shopee dulu.');
+        sh.done = done; sh.at = done ? (cur.done && cur.at) || nowIso() : null; sh.by = done ? (cur.done && cur.by) || 'admin' : '';
+      }
+      if (!sh.link) { sh.done = false; sh.at = null; sh.by = ''; }
+      return store.batch(() => {
+        const upd = { ...o, shopee: sh, updatedAt: nowIso() };
+        const linkChanged = (sh.link || '') !== (cur.link || '');
+        if (sh.link && (linkChanged || (sh.note || '') !== (cur.note || ''))) {
+          sh.sentAt = nowIso();
+          pushHistory(upd, `${cur.link ? 'Link checkout Shopee diperbarui admin' : 'Link checkout Shopee dari admin sudah tersedia'}${sh.note ? `: ${sh.note}` : ''}`);
+        }
+        if (!sh.link && cur.link) { sh.sentAt = null; pushHistory(upd, 'Link checkout Shopee ditarik admin'); }
+        if (b.done !== undefined && !!cur.done !== !!sh.done) pushHistory(upd, sh.done ? 'Checkout Shopee ditandai selesai oleh admin' : 'Status checkout Shopee dibuka kembali');
         store.put('orders', upd);
         return { order: orderView(upd) };
       });
@@ -916,7 +1171,7 @@
       if (isDate(q.to)) rows = rows.filter((p) => p.date <= q.to);
       rows.sort((a, b) => ((b.status === 'pending') - (a.status === 'pending')) || b.date.localeCompare(a.date) || byNewest(a, b));
       const page = paginate(rows, q);
-      page.sumConfirmed = sum(rows.filter((p) => p.status === 'confirmed'), (p) => p.amount);
+      page.sumConfirmed = sum(rows.filter((p) => p.status === 'confirmed'), netAmt);
       page.pendingCount = rows.filter((p) => p.status === 'pending').length;
       return page;
     });
@@ -924,15 +1179,16 @@
       const o = need('orders', String(r.body.orderId || '').toUpperCase(), 'Order');
       if (o.status === 'Cancelled') throw new ApiError(422, 'Order ini sudah dibatalkan.');
       const d = paymentInput(r.body, o);
-      const status = r.body.status === 'pending' ? 'pending' : 'confirmed';
-      if (status === 'confirmed') checkNotOverpay(o, d.amount);
-      const proof = r.files && r.files.proof ? await saveFile('private', r.files.proof, 'Bukti pembayaran') : null;
+      const status = d.type === 'Refund' || r.body.status !== 'pending' ? 'confirmed' : 'pending';
+      const opt = { allow: yes(r.body.allowOverpay), type: d.type };
+      if (status === 'confirmed') checkNotOverpay(o, d.amount, null, opt);
+      const proof = r.files && r.files.proof ? await saveFile('private', r.files.proof, d.type === 'Refund' ? 'Bukti refund' : 'Bukti pembayaran') : null;
       return store.batch(() => {
-        if (status === 'confirmed') checkNotOverpay(o, d.amount);
+        if (status === 'confirmed') checkNotOverpay(o, d.amount, null, opt);
         const p = { id: uid('p'), orderId: o.id, memberId: o.memberId, ...d, proof, status, source: 'admin', createdAt: nowIso(), updatedAt: nowIso() };
         store.put('payments', p);
         const upd = { ...o };
-        pushHistory(upd, `Pembayaran ${d.type} Rp ${d.amount.toLocaleString('id-ID')} dicatat`);
+        pushHistory(upd, d.type === 'Refund' ? `Refund ${cur(d.amount)} dikembalikan ke member${d.method ? ` (${d.method})` : ''}${d.note ? `: ${d.note}` : ''}` : `Pembayaran ${d.type} ${cur(d.amount)} dicatat${orderMoney({ ...o }).paid + d.amount > o.total ? ' (lebih bayar)' : ''}`);
         autoPaid(upd);
         upd.updatedAt = nowIso();
         store.put('orders', upd);
@@ -943,14 +1199,15 @@
       const old = need('payments', prm.id, 'Pembayaran');
       const o = need('orders', old.orderId, 'Order');
       const d = paymentInput(r.body, o, { existing: old });
-      if (old.status === 'confirmed') checkNotOverpay(o, d.amount, old.id);
+      if ((old.type === 'Refund') !== (d.type === 'Refund')) throw new ApiError(422, 'Jenis refund tidak bisa diubah menjadi pembayaran (atau sebaliknya). Hapus lalu catat ulang.');
+      if (old.status === 'confirmed') checkNotOverpay(o, d.amount, old.id, { allow: yes(r.body.allowOverpay), type: d.type });
       let proof = old.proof;
       if (r.files && r.files.proof) { proof = await saveFile('private', r.files.proof, 'Bukti pembayaran'); if (old.proof) removeFile(old.proof); }
       return store.batch(() => {
         const p = { ...old, ...d, proof, updatedAt: nowIso() };
         store.put('payments', p);
         const upd = { ...o };
-        if (p.amount !== old.amount) pushHistory(upd, `Nominal pembayaran diubah menjadi Rp ${p.amount.toLocaleString('id-ID')}`);
+        if (p.amount !== old.amount) pushHistory(upd, `Nominal pembayaran diubah menjadi ${cur(p.amount)}`);
         autoPaid(upd);
         store.put('orders', upd);
         return { payment: paymentView(p), order: orderView(upd) };
@@ -961,14 +1218,15 @@
       const o = need('orders', old.orderId, 'Order');
       const status = r.body.status;
       if (!PAY_STATUSES.includes(status)) throw new ApiError(422, 'Status pembayaran tidak valid.');
-      if (status === 'confirmed' && old.status !== 'confirmed') checkNotOverpay(o, old.amount, old.id);
+      if (old.type === 'Refund' && status !== 'confirmed') throw new ApiError(422, 'Refund selalu tercatat sebagai terkonfirmasi. Hapus catatannya jika salah.');
+      if (status === 'confirmed' && old.status !== 'confirmed') checkNotOverpay(o, old.amount, old.id, { allow: yes(r.body.allowOverpay), type: old.type });
       return store.batch(() => {
         const p = { ...old, status, rejectReason: status === 'rejected' ? str(r.body.reason, 300) : '', updatedAt: nowIso() };
         store.put('payments', p);
         const upd = { ...o };
         if (status !== old.status) {
-          pushHistory(upd, status === 'confirmed' ? `Pembayaran ${p.type} Rp ${p.amount.toLocaleString('id-ID')} dikonfirmasi`
-            : status === 'rejected' ? `Pembayaran Rp ${p.amount.toLocaleString('id-ID')} ditolak${p.rejectReason ? `: ${p.rejectReason}` : ''}` : 'Pembayaran dikembalikan ke status menunggu');
+          pushHistory(upd, status === 'confirmed' ? `Pembayaran ${p.type} ${cur(p.amount)} dikonfirmasi`
+            : status === 'rejected' ? `Pembayaran ${cur(p.amount)} ditolak${p.rejectReason ? `: ${p.rejectReason}` : ''}` : 'Pembayaran dikembalikan ke status menunggu');
         }
         autoPaid(upd);
         upd.updatedAt = nowIso();
@@ -982,7 +1240,7 @@
       const o = store.get('orders', p.orderId);
       store.batch(() => {
         store.remove('payments', p.id);
-        if (o) { const upd = { ...o }; pushHistory(upd, `Catatan pembayaran Rp ${p.amount.toLocaleString('id-ID')} dihapus`); store.put('orders', upd); }
+        if (o) { const upd = { ...o }; pushHistory(upd, `Catatan pembayaran ${cur(p.amount)} dihapus`); store.put('orders', upd); }
       });
       if (p.proof) removeFile(p.proof);
       return { ok: true };
@@ -1046,13 +1304,134 @@
       store.batch(() => store.put('orders', u)); return { ok: true, lastReminderAt: u.lastReminderAt };
     });
 
+    /* ---------- Waiting list ---------- */
+    const WAIT_STATUSES = ['waiting', 'contacted', 'converted', 'cancelled'];
+    route('POST', '/public/waitlist', (r) => {
+      const b = r.body;
+      const f = memberFields(b);
+      if (Object.keys(f.errors).length) throw new ApiError(422, 'Periksa kembali data yang ditandai.', f.errors);
+      const p = need('products', str(b.productId, 60), 'Produk');
+      const view = productView(p, true);
+      if (view.status === 'open') throw new ApiError(422, `${p.name} masih bisa dipesan langsung lewat form order.`);
+      let variant = str(b.variant, 60);
+      if (p.variants && p.variants.length) { if (!p.variants.some((v) => v.name === variant)) throw new ApiError(422, 'Pilih variasi.', { variant: 'Pilih variasi' }); } else variant = '';
+      const qty = Number(b.qty || 1);
+      if (!Number.isInteger(qty) || qty < 1 || qty > 99) throw new ApiError(422, 'Jumlah tidak valid.', { qty: 'Jumlah 1–99' });
+      const dup = store.list('waitlist').find((w) => w.productId === p.id && w.variant === variant && w.username.toLowerCase() === f.username.toLowerCase() && w.status === 'waiting');
+      if (dup) throw new ApiError(409, 'Kamu sudah ada di waiting list produk ini ♡');
+      const w = { id: uid('w'), productId: p.id, productName: p.name, variant, qty, name: f.name, username: f.username, contact: f.contact, note: str(b.note, 300), status: 'waiting', orderId: '', createdAt: nowIso() };
+      store.batch(() => { store.put('waitlist', w); notify('waitlist', `${f.name} masuk waiting list ${p.name}${variant ? ` (${variant})` : ''} ×${qty}`, w.id); });
+      const position = store.list('waitlist').filter((x) => x.productId === p.id && x.status === 'waiting' && x.createdAt <= w.createdAt).length;
+      return { ok: true, position };
+    }, 'public');
+    route('GET', '/admin/waitlist', (r) => {
+      let rows = store.list('waitlist');
+      if (r.query.productId) rows = rows.filter((w) => w.productId === r.query.productId);
+      if (WAIT_STATUSES.includes(r.query.status)) rows = rows.filter((w) => w.status === r.query.status);
+      rows.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+      return { waitlist: rows.map((w) => ({ ...w, productName: store.get('products', w.productId)?.name || w.productName })), waiting: store.list('waitlist').filter((w) => w.status === 'waiting').length };
+    });
+    route('PATCH', '/admin/waitlist/:id', (r, prm) => {
+      const w = need('waitlist', prm.id, 'Waiting list');
+      if (!WAIT_STATUSES.includes(r.body.status)) throw new ApiError(422, 'Status tidak valid.');
+      const u = { ...w, status: r.body.status }; store.batch(() => store.put('waitlist', u)); return { entry: u };
+    });
+    route('DELETE', '/admin/waitlist/:id', (r, prm) => { const w = need('waitlist', prm.id, 'Waiting list'); store.batch(() => store.remove('waitlist', w.id)); return { ok: true }; });
+    route('POST', '/admin/waitlist/:id/convert', async (r, prm) => {
+      const w = need('waitlist', prm.id, 'Waiting list');
+      if (w.status === 'converted') throw new ApiError(409, `Sudah dijadikan order ${w.orderId}.`);
+      const res = await createOrder({ name: w.name, username: w.username, contact: w.contact, items: [{ productId: w.productId, variant: w.variant, qty: w.qty }], note: w.note, adminNote: 'Dari waiting list' }, null, { admin: true });
+      store.batch(() => store.put('waitlist', { ...w, status: 'converted', orderId: res.order.id }));
+      return res;
+    });
+
+    /* ---------- Suppliers & purchases ---------- */
+    function supplierInput(b) {
+      const name = str(b.name, 80);
+      if (!name) throw new ApiError(422, 'Nama supplier wajib diisi.', { name: 'Wajib diisi' });
+      return { name, contact: str(b.contact, 120), note: str(b.note, 1000) };
+    }
+    function purchaseView(x) {
+      const remaining = Math.max(0, x.total - (x.paid || 0));
+      return { ...x, remaining, payStatus: remaining <= 0 ? 'Lunas' : x.paid > 0 ? 'Sebagian' : 'Belum bayar',
+        supplierName: store.get('suppliers', x.supplierId)?.name || '(supplier dihapus)', productName: x.productId ? (store.get('products', x.productId)?.name || '(produk dihapus)') : '' };
+    }
+    function purchaseInput(b) {
+      const supplierId = str(b.supplierId, 60);
+      if (!store.get('suppliers', supplierId)) throw new ApiError(422, 'Pilih supplier.', { supplierId: 'Pilih supplier' });
+      const date = str(b.date, 10) || today();
+      if (!isDate(date)) throw new ApiError(422, 'Tanggal tidak valid.', { date: 'Tanggal tidak valid' });
+      const productId = b.productId && store.get('products', b.productId) ? b.productId : null;
+      const description = str(b.description, 200);
+      if (!productId && !description) throw new ApiError(422, 'Pilih produk atau tulis keterangan barang.', { description: 'Wajib diisi jika tanpa produk' });
+      const qty = intOrNull(b.qty, 'Jumlah') || 0;
+      const unitCost = money(b.unitCost, 'Harga modal per item');
+      const total = b.total !== undefined && String(b.total).trim() !== '' ? money(b.total, 'Total') : qty * unitCost;
+      if (total <= 0) throw new ApiError(422, 'Isi jumlah & harga modal, atau total pembelian.', { total: 'Wajib diisi' });
+      const paid = money(b.paid, 'Sudah dibayar');
+      if (paid > total) throw new ApiError(422, 'Pembayaran ke supplier melebihi total.', { paid: 'Melebihi total' });
+      return { supplierId, productId, description, date, qty, unitCost, total, paid, note: str(b.note, 500) };
+    }
+    route('GET', '/admin/suppliers', () => ({
+      suppliers: store.list('suppliers').map((sp) => {
+        const ps = store.list('purchases').filter((x) => x.supplierId === sp.id);
+        const products = [...new Set(ps.filter((x) => x.productId).map((x) => store.get('products', x.productId)?.name).filter(Boolean))];
+        return { ...sp, purchases: ps.length, qty: sum(ps, (x) => x.qty || 0), total: sum(ps, (x) => x.total), paid: sum(ps, (x) => x.paid || 0), remaining: sum(ps, (x) => Math.max(0, x.total - (x.paid || 0))), products };
+      }).sort((a, b) => a.name.localeCompare(b.name))
+    }));
+    route('POST', '/admin/suppliers', (r) => { const sp = { id: uid('s'), ...supplierInput(r.body), createdAt: nowIso() }; store.batch(() => store.put('suppliers', sp)); return { supplier: sp }; });
+    route('PUT', '/admin/suppliers/:id', (r, prm) => { const old = need('suppliers', prm.id, 'Supplier'); const sp = { ...old, ...supplierInput(r.body) }; store.batch(() => store.put('suppliers', sp)); return { supplier: sp }; });
+    route('DELETE', '/admin/suppliers/:id', (r, prm) => {
+      const sp = need('suppliers', prm.id, 'Supplier');
+      if (store.list('purchases').some((x) => x.supplierId === sp.id)) throw new ApiError(409, 'Supplier ini masih punya catatan pembelian. Hapus pembeliannya dulu.');
+      store.batch(() => store.remove('suppliers', sp.id)); return { ok: true };
+    });
+    route('GET', '/admin/purchases', (r) => {
+      let rows = store.list('purchases').map(purchaseView);
+      if (r.query.supplierId) rows = rows.filter((x) => x.supplierId === r.query.supplierId);
+      if (r.query.productId) rows = rows.filter((x) => x.productId === r.query.productId);
+      if (['Lunas', 'Sebagian', 'Belum bayar'].includes(r.query.payStatus)) rows = rows.filter((x) => x.payStatus === r.query.payStatus);
+      rows.sort((a, b) => b.date.localeCompare(a.date) || byNewest(a, b));
+      return { purchases: rows, total: sum(rows, (x) => x.total), paid: sum(rows, (x) => x.paid), remaining: sum(rows, (x) => x.remaining) };
+    });
+    route('POST', '/admin/purchases', (r) => { const x = { id: uid('pu'), ...purchaseInput(r.body), createdAt: nowIso() }; store.batch(() => store.put('purchases', x)); return { purchase: purchaseView(x) }; });
+    route('PUT', '/admin/purchases/:id', (r, prm) => { const old = need('purchases', prm.id, 'Pembelian'); const x = { ...old, ...purchaseInput(r.body) }; store.batch(() => store.put('purchases', x)); return { purchase: purchaseView(x) }; });
+    route('DELETE', '/admin/purchases/:id', (r, prm) => { need('purchases', prm.id, 'Pembelian'); store.batch(() => store.remove('purchases', decodeURIComponent(prm.id))); return { ok: true }; });
+
+    /* ---------- Backup & restore ---------- */
+    const BACKUP_COLLECTIONS = ['settings', 'products', 'members', 'orders', 'payments', 'expenses', 'notifications', 'vouchers', 'testimonials', 'waitlist', 'suppliers', 'purchases'];
+    route('GET', '/admin/backup', () => ({
+      app: 'go-manager', version: 1, exportedAt: nowIso(),
+      data: Object.fromEntries(BACKUP_COLLECTIONS.map((c) => [c, store.list(c).map((d) => (c === 'settings' ? (({ trackingKey, ...rest }) => rest)(d) : d))]))
+    }));
+    route('POST', '/admin/restore', (r) => {
+      let raw = r.body.backup;
+      if (r.files && r.files.backup) raw = new TextDecoder().decode(r.files.backup.data);
+      let bk;
+      try { bk = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch { throw new ApiError(422, 'File backup tidak bisa dibaca (bukan JSON).'); }
+      if (!bk || bk.app !== 'go-manager' || !bk.data || typeof bk.data !== 'object') throw new ApiError(422, 'Ini bukan file backup GO Manager.');
+      for (const c of BACKUP_COLLECTIONS) if (bk.data[c] !== undefined && !Array.isArray(bk.data[c])) throw new ApiError(422, `Bagian "${c}" di file backup rusak.`);
+      if (!Array.isArray(bk.data.orders) || !Array.isArray(bk.data.products)) throw new ApiError(422, 'File backup tidak lengkap (orders/products tidak ada).');
+      const keepKey = settings().trackingKey || '';
+      const counts = {};
+      store.batch(() => {
+        for (const c of BACKUP_COLLECTIONS) {
+          if (bk.data[c] === undefined) continue;
+          store.list(c).forEach((d) => store.remove(c, d.id));
+          bk.data[c].filter((d) => d && d.id).forEach((d) => store.put(c, c === 'settings' ? { ...d, trackingKey: keepKey } : d));
+          counts[c] = bk.data[c].length;
+        }
+      });
+      return { ok: true, counts };
+    });
+
     /* ---------- Recap ---------- */
     route('GET', '/admin/recap', (r) => recap(r.query));
 
     /* ---------- Notifications ---------- */
     route('GET', '/admin/notifications', () => {
       const all = store.list('notifications').sort(byNewest);
-      return { unread: all.filter((n) => !n.read).length, items: all.slice(0, 20), latest: all[0] ? all[0].createdAt : null };
+      return { unread: all.filter((n) => !n.read).length, items: all.slice(0, 20), latest: all[0] ? all[0].createdAt : null, waitlist: store.list('waitlist').filter((w) => w.status === 'waiting').length };
     });
     route('POST', '/admin/notifications/read', (r) => {
       store.batch(() => store.list('notifications').filter((n) => !n.read && (!r.body.id || n.id === r.body.id)).forEach((n) => store.put('notifications', { ...n, read: true })));
@@ -1101,7 +1480,27 @@
           if (!Array.isArray(list)) throw new ApiError(422, 'FAQ tidak valid.');
           return list.slice(0, 40).map((f) => ({ q: str(f && f.q, 200), a: str(f && f.a, 1500) })).filter((f) => f.q && f.a);
         })(),
-        reminderTemplate: b.reminderTemplate !== undefined ? (str(b.reminderTemplate, 1500) || DEFAULT_SETTINGS.reminderTemplate) : cur.reminderTemplate
+        reminderTemplate: b.reminderTemplate !== undefined ? (str(b.reminderTemplate, 1500) || DEFAULT_SETTINGS.reminderTemplate) : cur.reminderTemplate,
+        shopeeNoteDefault: b.shopeeNoteDefault !== undefined ? (str(b.shopeeNoteDefault, 500) || DEFAULT_SETTINGS.shopeeNoteDefault) : (cur.shopeeNoteDefault || DEFAULT_SETTINGS.shopeeNoteDefault),
+        shopeeTemplate: b.shopeeTemplate !== undefined ? (str(b.shopeeTemplate, 1500) || DEFAULT_SETTINGS.shopeeTemplate) : (cur.shopeeTemplate || DEFAULT_SETTINGS.shopeeTemplate),
+        currency: b.currency !== undefined ? (CURRENCIES[b.currency] ? b.currency : (() => { throw new ApiError(422, 'Mata uang tidak dikenal.'); })()) : (cur.currency || 'IDR'),
+        theme: (() => {
+          const t0 = cur.theme || DEFAULT_SETTINGS.theme;
+          if (b.themeColor === undefined && b.themeFont === undefined) return t0;
+          const color = b.themeColor !== undefined ? str(b.themeColor, 7) : t0.color;
+          if (!/^#[0-9a-fA-F]{6}$/.test(color)) throw new ApiError(422, 'Warna harus format hex, contoh #6E2139.', { themeColor: 'Format #RRGGBB' });
+          const font = b.themeFont !== undefined ? str(b.themeFont, 40) : t0.font;
+          if (!THEME_FONTS.includes(font)) throw new ApiError(422, 'Font tidak tersedia.');
+          return { color: color.toUpperCase(), font };
+        })(),
+        adminProfile: (() => {
+          const p0 = cur.adminProfile || DEFAULT_SETTINGS.adminProfile;
+          if (b.profile === undefined) return p0;
+          const pr = parseJsonField(b.profile, {});
+          const email = str(pr.email, 120);
+          if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new ApiError(422, 'Format email tidak valid.', { email: 'Email tidak valid' });
+          return { displayName: str(pr.displayName, 60) || 'Admin', contact: str(pr.contact, 30), email };
+        })()
       };
       if (next.trackingKey !== cur.trackingKey) trackCache.clear();
       store.batch(() => store.put('settings', next));

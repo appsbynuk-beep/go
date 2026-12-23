@@ -623,3 +623,25 @@ a { color: var(--burgundy); }
 code { background: var(--soft); padding: 1px 6px; border-radius: 6px; font-size: .85em; }
 #ktabs { overflow-x: auto; flex-wrap: nowrap; scrollbar-width: none; }
 #ktabs button { white-space: nowrap; flex: none; }
+
+/* Shopee checkout box (member Cek Pesanan) */
+.shopee-box { border: 2px dashed #EE7C5E; background: #FFF4EF; border-radius: 12px; padding: 14px 16px; }
+.shopee-box.locked { border-color: var(--line-strong); background: var(--soft); color: var(--ink-2); }
+.shopee-line { padding: 10px 0; border-top: 1px dashed #F3C2B3; }
+.shopee-line:first-of-type { border-top: 0; padding-top: 0; }
+.btn-shopee { background: #EE4D2D; color: #fff; border-color: #EE4D2D; }
+.btn-shopee:hover { background: #D73F21; color: #fff; }
+.shopee-confirm { margin-top: 12px; padding-top: 12px; border-top: 2px dashed #F3C2B3; }
+@media (max-width: 520px) {
+  #res .tbl td { padding: 8px 4px; font-size: .82rem; }
+  #res .tbl .badge { font-size: .68rem; padding: 2px 7px; }
+  #res .tbl { table-layout: auto; width: 100%; }
+}
+/* catalog: category chips, tags */
+.cat-chips { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 16px; }
+.cat-chips button { border: 2px solid var(--burgundy); background: #fff; color: var(--burgundy); border-radius: 999px; padding: 6px 14px; font: inherit; font-weight: 800; font-size: .85rem; cursor: pointer; }
+.cat-chips button.on { background: var(--burgundy); color: #fff; }
+.prod-tags { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 4px; }
+.prod-tags span { font-size: .7rem; font-weight: 800; padding: 2px 8px; border-radius: 999px; background: var(--burgundy-soft); color: var(--burgundy); }
+.prod-tags span.c { background: #E6F1FB; color: #2F5E86; }
+.prod.off .order-btn { pointer-events: auto; }

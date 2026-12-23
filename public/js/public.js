@@ -10,6 +10,7 @@
   async function load() {
     const d = await api('/api/public/go');
     S.go = { ...d.go, announcement: d.announcement, faq: d.faq, testimonials: d.testimonials, hasVouchers: d.hasVouchers }; S.products = d.products;
+    window.UI.setCurrency(d.go.currencySymbol); window.UI.applyTheme(d.go.theme);
     document.title = `${S.go.goName} — Group Order`;
     const bn = document.getElementById('brandName'); if (bn) bn.textContent = S.go.goName;
     if (S.go.logoWide) document.querySelector('.pub-brand').innerHTML = `<img class="brand-logo" src="${esc(S.go.logoWide)}" alt="${esc(S.go.goName)}"><img class="brand-mini" src="img/mascot-fox.png" alt="">`;
@@ -70,7 +71,8 @@
       </section>
       <section>
         <div class="sec-head"><h2>Produk</h2><span class="muted small">${S.products.length} produk</span></div>
-        ${S.products.length ? `<div class="prod-grid">${S.products.map(card).join('')}</div>` : `<div class="card">${empty('Belum ada produk', 'Produk group order akan muncul di sini. Pantau terus ya!')}</div>`}
+        ${(() => { const cats = [...new Set(S.products.map((p) => p.category).filter(Boolean))]; return cats.length > 1 ? `<div class="cat-chips" id="catChips"><button data-cat="" class="${!S.cat ? 'on' : ''}">Semua</button>${cats.map((c) => `<button data-cat="${esc(c)}" class="${S.cat === c ? 'on' : ''}">${esc(c)}</button>`).join('')}</div>` : ''; })()}
+        ${S.products.length ? `<div class="prod-grid">${S.products.filter((p) => !S.cat || p.category === S.cat).map(card).join('')}</div>` : `<div class="card">${empty('Belum ada produk', 'Produk group order akan muncul di sini. Pantau terus ya!')}</div>`}
       </section>
       ${(g.testimonials || []).length ? `<section class="testi-sec">
         <div class="sec-head"><h2>Kata mereka</h2><span class="muted small">${g.testimonials.length} testimoni dari member</span></div>
@@ -92,17 +94,43 @@
       productSheet(prod(el.dataset.pid));
     }));
     app.querySelectorAll('[data-order]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); startOrder(b.dataset.order); }));
+    app.querySelectorAll('[data-wait]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); waitSheet(prod(b.dataset.wait)); }));
+    document.getElementById('catChips')?.addEventListener('click', (e) => { const b = e.target.closest('[data-cat]'); if (!b) return; S.cat = b.dataset.cat; render(); });
+  }
+  /** Join the waiting list for a sold-out / closed product. */
+  function waitSheet(p) {
+    const el = openSheet({ title: 'Gabung waiting list',
+      body: `<p class="small" style="margin-top:0"><b>${esc(p.name)}</b> sedang ${p.status === 'soldout' ? 'sold out' : 'ditutup'}. Tinggalkan datamu, admin akan menghubungi lewat WhatsApp kalau ada slot ♡</p>
+        <form id="wf" novalidate>
+          <div class="field" data-f="name"><label class="req" for="w-n">Nama</label><input class="input" id="w-n" name="name" maxlength="80" value="${esc(S.cart?.name || '')}"></div>
+          <div class="grid-2"><div class="field" data-f="username"><label class="req" for="w-u">Username</label><input class="input" id="w-u" name="username" maxlength="40" value="${esc(S.cart?.username || '')}" placeholder="username IG/Twitter"></div>
+            <div class="field" data-f="contact"><label class="req" for="w-c">WhatsApp</label><input class="input" id="w-c" name="contact" type="tel" value="${esc(S.cart?.contact || '')}" placeholder="08…"></div></div>
+          <div class="grid-2">${p.variants.length ? `<div class="field" data-f="variant"><label class="req" for="w-v">Variasi</label><select class="select" id="w-v" name="variant"><option value="">Pilih…</option>${p.variants.map((v) => `<option>${esc(v.name)}</option>`).join('')}</select></div>` : ''}
+            <div class="field" data-f="qty"><label for="w-q">Jumlah</label><input class="input" id="w-q" name="qty" type="number" min="1" max="99" value="1"></div></div>
+          <div class="field"><label for="w-no">Catatan (opsional)</label><input class="input" id="w-no" name="note" maxlength="300"></div>
+          <div id="werr"></div></form>`,
+      foot: '<button class="btn btn-ghost" data-close>Batal</button><button class="btn btn-primary" id="wsend">Masuk waiting list</button>' });
+    const f = el.querySelector('#wf');
+    el.querySelector('#wsend').onclick = async () => {
+      try {
+        const r = await api('/api/public/waitlist', { method: 'POST', body: { productId: p.id, name: f.name.value.trim(), username: f.username.value.trim(), contact: f.contact.value.trim(), variant: f.variant ? f.variant.value : '', qty: f.qty.value, note: f.note.value.trim() } });
+        el.querySelector('.sheet-body').innerHTML = `<div class="empty"><img src="img/mascot-bunny.png" alt="" style="width:110px"><h3>Kamu masuk waiting list ♡</h3><p>Antrian ke-<b>${r.position}</b> untuk ${esc(p.name)}. Admin akan menghubungi lewat WhatsApp kalau ada slot.</p></div>`;
+        el.querySelector('.sheet-foot').innerHTML = '<button class="btn btn-primary btn-block" data-close>Oke</button>';
+        window.MOTION && window.MOTION.confetti();
+      } catch (x) { setErrors(f, x.fields); el.querySelector('#werr').innerHTML = `<div class="alert alert-bad">${esc(x.message)}</div>`; }
+    };
   }
   function card(p) {
     const urgent = p.status === 'open' && p.deadline && daysUntil(p.deadline) <= 3;
-    const meta = [deadlineText(p), p.remaining != null && p.status === 'open' ? `sisa ${p.remaining}` : ''].filter(Boolean).join(' · ');
+    const meta = [deadlineText(p), p.remaining != null && p.status === 'open' ? `sisa ${p.remaining}` : '', p.poDays != null ? `PO ${p.poDays} hari` : '', p.participants ? `${p.participants} peserta` : ''].filter(Boolean).join(' · ');
     return `<article class="prod ${p.status !== 'open' ? 'off' : ''}" data-pid="${esc(p.id)}" tabindex="0" aria-label="${esc(p.name)}">
       <div class="img">${imgHtml(p)}${badge(p.status)}</div>
       <div class="body">
+        ${p.batch || p.category ? `<div class="prod-tags">${p.batch ? `<span>${esc(p.batch)}</span>` : ''}${p.category ? `<span class="c">${esc(p.category)}</span>` : ''}</div>` : ''}
         <h3>${esc(p.name)}</h3>
         <div class="price">${priceLabel(p)}</div>
         ${meta ? `<div class="meta ${urgent ? 'urgent' : ''}">${esc(meta)}</div>` : ''}
-        ${p.status === 'open' ? `<button class="btn btn-primary btn-sm order-btn" data-order="${esc(p.id)}">Order Now</button>` : ''}
+        ${p.status === 'open' ? `<button class="btn btn-primary btn-sm order-btn" data-order="${esc(p.id)}">Order Now</button>` : `<button class="btn btn-ghost btn-sm order-btn" data-wait="${esc(p.id)}">Gabung waiting list</button>`}
       </div></article>`;
   }
   function productSheet(p) {
@@ -118,12 +146,19 @@
         <dl class="kv">
           <dt>Deadline order</dt><dd>${p.deadline ? fmtDate(p.deadline) : 'Sampai kuota habis'}</dd>
           ${p.quota != null ? `<dt>Sisa kuota</dt><dd>${p.remaining} dari ${p.quota}</dd>` : ''}
+          ${p.participants ? `<dt>Peserta</dt><dd>${p.participants} orang</dd>` : ''}
+          ${p.minQty != null || p.maxQty != null ? `<dt>Jumlah order</dt><dd>${[p.minQty != null ? `minimal ${p.minQty}` : '', p.maxQty != null ? `maksimal ${p.maxQty} per orang` : ''].filter(Boolean).join(', ')}</dd>` : ''}
+          ${p.payDeadline ? `<dt>Deadline pembayaran</dt><dd>${fmtDate(p.payDeadline)}</dd>` : ''}
+          ${p.batch ? `<dt>GO</dt><dd>${esc(p.batch)}</dd>` : ''}${p.category ? `<dt>Kategori</dt><dd>${esc(p.category)}</dd>` : ''}
+          ${p.poDays != null ? `<dt>Lama PO</dt><dd>${p.poDays} hari</dd>` : ''}
           ${p.eta ? `<dt>Estimasi tiba</dt><dd>${esc(p.eta)}</dd>` : ''}
+          ${p.weight || p.variants.some((v) => v.weight) ? `<dt>Berat</dt><dd>${p.variants.some((v) => v.weight != null) ? p.variants.map((v) => `${esc(v.name)}: ${window.UI.fmtWeight(v.weight ?? p.weight ?? 0)}`).join(' · ') : window.UI.fmtWeight(p.weight)}</dd>` : ''}
         </dl>
         ${p.notes ? `<div class="alert alert-info pre" style="margin-top:16px">${esc(p.notes)}</div>` : ''}`,
-      foot: p.status === 'open' ? `<button class="btn btn-primary btn-block" id="sheetOrder">${icons.bag} Order Now</button>` : `<button class="btn btn-ghost btn-block" disabled>${statusText(p)}</button>`
+      foot: p.status === 'open' ? `<button class="btn btn-primary btn-block" id="sheetOrder">${icons.bag} Order Now</button>` : `<button class="btn btn-ghost btn-block" id="sheetWait">${statusText(p)} · Gabung waiting list</button>`
     });
     el.querySelector('#sheetOrder')?.addEventListener('click', () => { closeSheet(); startOrder(p.id); });
+    el.querySelector('#sheetWait')?.addEventListener('click', () => waitSheet(p));
   }
   function startOrder(pid) {
     const p = prod(pid);
@@ -368,6 +403,17 @@
       renderCheck(o, last4, openPay);
     } catch (err) { res.innerHTML = `<div class="alert alert-bad">${esc(err.message)}</div>`; }
   }
+  function shopeeHtml(o) {
+    const sh = o.shopee;
+    if (!sh || !sh.link) return '';
+    return `<div class="section-label">Checkout Shopee</div><div class="shopee-box">
+      ${sh.done ? `<div class="alert alert-ok" style="margin-bottom:10px">✓ Kamu sudah checkout${sh.orderNo ? ` · No. pesanan <b class="mono">${esc(sh.orderNo)}</b>` : ''}. Terima kasih ♡</div>` : '<p class="small" style="margin:0 0 8px">Pembayaranmu sudah dikonfirmasi ♡ Admin sudah mengirim link checkout Shopee untukmu:</p>'}
+      ${sh.note ? `<p class="pre" style="margin:0 0 10px;font-weight:600">${esc(sh.note)}</p>` : ''}
+      <a class="btn btn-shopee" href="${esc(sh.link)}" target="_blank" rel="noopener noreferrer">${icons.bag} Buka link checkout Shopee</a>
+      ${sh.done ? '' : `<div class="shopee-confirm"><label class="label" for="shNo">Sudah checkout? Konfirmasi di sini</label>
+        <div class="row" style="flex-wrap:nowrap"><input class="input" id="shNo" maxlength="40" placeholder="No. pesanan Shopee (opsional)"><button class="btn btn-primary btn-sm" id="shDone">Sudah checkout</button></div></div>`}
+    </div>`;
+  }
   function renderCheck(o, last4, openPay) {
     const res = document.getElementById('res');
     const idx = FLOW.indexOf(o.status);
@@ -383,9 +429,11 @@
       ${o.shippingFee ? `<div class="sum-line"><span>Ongkir</span><b>${rp(o.shippingFee)}</b></div>` : ''}
       ${o.extraFee ? `<div class="sum-line"><span>Biaya tambahan</span><b>${rp(o.extraFee)}</b></div>` : ''}
       <div class="section-label">Pembayaran</div>
-      <dl class="kv"><dt>Total tagihan</dt><dd>${rp(o.total)}</dd><dt>Sudah dibayar</dt><dd style="color:var(--ok)">${rp(o.paid)}</dd><dt class="total">Sisa tagihan</dt><dd class="total">${rp(o.remaining)}</dd></dl>
+      <dl class="kv"><dt>Total tagihan</dt><dd>${rp(o.total)}</dd><dt>Sudah dibayar</dt><dd style="color:var(--ok)">${rp(o.paid)}</dd><dt class="total">Sisa tagihan</dt><dd class="total">${rp(o.remaining)}</dd>${o.overpaid ? `<dt>Lebih bayar</dt><dd>${rp(o.overpaid)}</dd>` : ''}${o.payDeadline && o.remaining > 0 ? `<dt>Batas pembayaran</dt><dd${o.overdue ? ' style="color:var(--bad)"' : ''}>${fmtDate(o.payDeadline)}${o.overdue ? ' · sudah lewat' : ''}</dd>` : ''}</dl>
+      ${o.overdue ? '<div class="alert alert-bad" style="margin-top:8px">Batas pembayaran sudah lewat. Segera lunasi atau hubungi admin ya.</div>' : ''}${o.overpaid ? `<div class="alert alert-info" style="margin-top:8px">Pembayaranmu lebih ${rp(o.overpaid)}. Admin akan mengembalikan kelebihannya.</div>` : ''}
       <div class="row" style="margin-top:8px">${payBadge(o.paymentStatus)}${pendingPay.length ? `<span class="badge b-warn">${pendingPay.length} menunggu konfirmasi</span>` : ''}</div>
-      ${o.payments.length ? `<table class="tbl" style="margin-top:10px"><tbody>${o.payments.map((p) => `<tr><td>${fmtDate(p.date)}</td><td>${esc(p.type)}</td><td class="num">${rp(p.amount)}</td><td class="right">${badge(p.status)}</td></tr>`).join('')}</tbody></table>` : ''}
+      ${o.payments.length ? `<table class="tbl" style="margin-top:10px"><tbody>${o.payments.map((p) => `<tr><td>${fmtDate(p.date)}</td><td>${esc(p.type)}</td><td class="num"${p.type === 'Refund' ? ' style="color:var(--bad)"' : ''}>${p.type === 'Refund' ? '−' : ''}${rp(p.amount)}</td><td class="right">${badge(p.status)}</td></tr>`).join('')}</tbody></table>` : ''}
+      ${shopeeHtml(o)}
       ${o.shipping && (o.shipping.resi || o.shipping.eta || o.shipping.status !== 'Belum dikirim') ? `<div class="section-label">Pengiriman</div>
         <dl class="kv"><dt>Status</dt><dd>${esc(o.shipping.status)}</dd>${o.shipping.courier ? `<dt>Kurir</dt><dd>${esc(o.shipping.courier)}</dd>` : ''}${o.shipping.resi ? `<dt>No. resi</dt><dd class="mono">${esc(o.shipping.resi)}</dd>` : ''}${o.shipping.eta ? `<dt>Estimasi tiba</dt><dd>${fmtDate(o.shipping.eta)}</dd>` : ''}</dl>${o.shipping.resi ? `<button class="btn btn-ghost btn-sm" style="margin-top:10px" data-track="${esc(o.shipping.resi)}">${icons.truck} Lacak paket</button>` : ''}` : ''}
       <div class="section-label">Riwayat</div>
@@ -401,6 +449,13 @@
       </div>
     </div>`;
     document.getElementById('ckNota').onclick = () => window.UI.showInvoice(o, S.go);
+    document.getElementById('shDone')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget; btn.disabled = true;
+      try {
+        const r = await api('/api/public/shopee', { method: 'POST', body: { orderId: o.id, last4, orderNo: document.getElementById('shNo').value.trim() } });
+        toast('Terima kasih! Checkout Shopee kamu sudah tercatat ♡', 'ok'); window.MOTION && window.MOTION.confetti(); renderCheck(r.order, last4);
+      } catch (x) { toast(x.message, 'bad'); btn.disabled = false; }
+    });
     document.getElementById('ckReview')?.addEventListener('click', () => reviewSheet(o, last4));
     res.querySelector('[data-track]')?.addEventListener('click', (e) => { S.resi = { resi: e.currentTarget.dataset.track, auto: true }; location.hash = 'resi'; });
     const payBtn = document.getElementById('pay');
@@ -415,7 +470,7 @@
         ${payInfoHtml()}
         <div class="field"><span class="label">Jenis pembayaran</span><div class="seg" id="ptype">
           <button type="button" data-t="DP" class="${o.paid === 0 ? 'on' : ''}">DP</button><button type="button" data-t="${o.paid === 0 ? 'Lunas' : 'Pelunasan'}" class="${o.paid > 0 ? 'on' : ''}">${o.paid === 0 ? 'Bayar lunas' : 'Pelunasan'}</button></div></div>
-        <div class="field" data-f="amount"><label class="req" for="p-amt">Nominal transfer</label><div class="prefix"><span>Rp</span><input class="input" id="p-amt" name="amount" inputmode="numeric" placeholder="0" value="${o.paid > 0 ? o.remaining : ''}"></div>
+        <div class="field" data-f="amount"><label class="req" for="p-amt">Nominal transfer</label><div class="prefix"><span>${esc(window.UI.curSymbol())}</span><input class="input" id="p-amt" name="amount" inputmode="numeric" placeholder="0" value="${o.paid > 0 ? o.remaining : ''}"></div>
           <div class="row" style="gap:6px"><button type="button" class="btn btn-plain btn-sm" data-amt="${Math.ceil(o.remaining / 2)}">50% (${rp(Math.ceil(o.remaining / 2))})</button><button type="button" class="btn btn-plain btn-sm" data-amt="${o.remaining}">Semua sisa (${rp(o.remaining)})</button></div></div>
         <div class="field" data-f="date"><label for="p-date">Tanggal transfer</label><input class="input" id="p-date" name="date" type="date" value="${localToday()}" max="${localToday()}"></div>
         <div class="field" data-f="proof"><span class="label req">Bukti transfer</span>${uploadBox('proof', 'Pilih screenshot bukti transfer')}</div>

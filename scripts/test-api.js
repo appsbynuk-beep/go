@@ -179,6 +179,125 @@ const ok = (name) => { passed++; console.log('  ✓', name); };
   const pubA = await call('GET', '/api/public/go', undefined, { admin: false });
   assert.equal(pubA.announcement.title, 'Halo'); assert.equal(pubA.announcement.countdownTo, '2099-01-01T10:00'); assert.equal(pubA.faq.length, 1); ok('announcement, countdown & FAQ saved');
 
+  // Shopee checkout (link per order from admin), PO days & weight
+  const { product: ps } = await call('POST', '/api/admin/products', { name: 'Album Pack', price: 100000, status: 'open', poDays: 21, weight: 400,
+    variants: [{ name: 'Pack A', weight: 450, shopeeVariant: 'Pack Album A' }, { name: 'Pack B' }] }, { form: true });
+  const pubS = await call('GET', '/api/public/go', undefined, { admin: false });
+  const psPub = pubS.products.find((x) => x.id === ps.id);
+  assert.equal(psPub.poDays, 21); assert.equal(psPub.weight, 400); assert.equal(psPub.variants[0].shopeeVariant, undefined); ok('public product shows PO days & weight');
+  const { order: os } = await call('POST', '/api/public/orders', { name: 'Sasa Shopee', username: 'sasa', contact: '081299998888', items: [{ productId: ps.id, variant: 'Pack A', qty: 2 }, { productId: ps.id, variant: 'Pack B', qty: 1 }] }, { form: true, admin: false });
+  let ck = await call('POST', '/api/public/check', { orderId: os.id, last4: '8888' }, { admin: false });
+  assert.equal(ck.order.weight, 450 * 2 + 400); ok('order weight uses variant weight, else product weight');
+  assert.equal(ck.order.shopee, null); ok('no Shopee box before admin sends a link');
+  await call('POST', '/api/public/shopee', { orderId: os.id, last4: '8888' }, { admin: false, expect: 422 }); ok('member cannot confirm CO without a link');
+  const { order: paidO } = await call('POST', '/api/admin/payments', { orderId: os.id, amount: 300000, type: 'Pelunasan', date: '2026-01-05', status: 'confirmed' }, { form: true });
+  assert.equal(paidO.shopee.state, 'waiting'); assert.ok(paidO.shopee.suggestedNote.includes('Pack Album A ×2') && paidO.shopee.suggestedNote.includes('Album Pack Pack B ×1')); ok('after payment: waiting for link, note suggested with Shopee variation names');
+  let w = await call('GET', '/api/admin/orders?shopee=waiting'); assert.ok(w.rows.some((x) => x.id === os.id)); ok('admin filter: belum dikirim link');
+  await call('PATCH', `/api/admin/orders/${os.id}/shopee`, { link: 'shopee.co.id/x' }, { expect: 422 }); ok('Shopee link must be https');
+  await call('PATCH', `/api/admin/orders/${os.id}/shopee`, { link: 'https://shopee.co.id/co/sasa', note: 'CO dengan variasi Pack Album A ya' });
+  ck = await call('POST', '/api/public/check', { orderId: os.id, last4: '8888' }, { admin: false });
+  assert.equal(ck.order.shopee.link, 'https://shopee.co.id/co/sasa'); assert.equal(ck.order.shopee.note, 'CO dengan variasi Pack Album A ya');
+  assert.ok(ck.order.history.some((h) => h.text.includes('Link checkout Shopee') && h.text.includes('Pack Album A'))); ok('link + note shown in member tracking & history');
+  w = await call('GET', '/api/admin/orders?shopee=sent'); assert.ok(w.rows.some((x) => x.id === os.id)); ok('admin filter: link terkirim, belum CO');
+  await call('POST', '/api/public/shopee', { orderId: os.id, last4: '8888', orderNo: '2512SHOP123' }, { admin: false });
+  const done = await call('GET', '/api/admin/orders?shopee=done');
+  assert.ok(done.rows.some((x) => x.id === os.id)); ok('member confirms CO (no. pesanan saved)');
+  const { order: osA } = await call('PATCH', `/api/admin/orders/${os.id}/shopee`, { done: false });
+  assert.equal(osA.shopee.done, false); assert.equal(osA.shopee.link, 'https://shopee.co.id/co/sasa'); ok('admin can reopen CO status, link kept');
+  await call('PUT', '/api/admin/settings', { shopeeNoteDefault: 'Pilih {variasi}', shopeeTemplate: 'Halo {nama} {linkshopee}' });
+  const setS = await call('GET', '/api/admin/settings');
+  assert.equal(setS.settings.shopeeNoteDefault, 'Pilih {variasi}'); ok('Shopee templates saved');
+  const rcS = await call('GET', `/api/admin/recap?productId=${ps.id}`);
+  const vA = rcS.byVariant.find((v) => v.variant === 'Pack A');
+  assert.equal(vA.qty, 2); assert.equal(vA.weight, 900); assert.equal(rcS.summary.totalWeight, 1300); assert.equal(rcS.shopee.length, 1); assert.equal(rcS.shopee[0].state, 'Link terkirim, belum CO'); assert.equal(rcS.shipping[0].weight, 1300); ok('recap: per variasi, berat, CO Shopee, pengiriman');
+  const mxRow = rcS.matrix.rows.find((x) => x.username === 'sasa');
+  const kA = rcS.matrix.cols.find((c) => c.variant === 'Pack A').key;
+  assert.equal(mxRow.cells[kA], 2); assert.equal(rcS.matrix.totals[kA], 2); assert.equal(mxRow.payLabel, 'Lunas'); ok('recap: list order member × variasi');
+  const dayIn = rcS.daily.find((x) => x.date === '2026-01-05'); assert.equal(dayIn.masuk, 300000); ok('recap: harian (uang masuk per tanggal)');
+  const rcAll = await call('GET', '/api/admin/recap');
+  assert.ok(Array.isArray(rcAll.vouchersUsed) && Array.isArray(rcAll.ongkir) && typeof rcAll.summary.ongkirMember === 'number'); ok('recap: voucher & ongkir');
+
+  {
+  // GO rules: category, batch, min/max per person, payment deadline, participants
+  const { product: pgx } = await call('POST', '/api/admin/products', { name: 'Lightstick', price: 50000, status: 'open', quota: 3, category: 'Merch', batch: 'GO Batch 2', minQty: 1, maxQty: 2, payDeadline: '2026-01-10' }, { form: true });
+  await call('POST', '/api/admin/products', { name: 'Bad mm', price: 1, minQty: 3, maxQty: 2 }, { form: true, expect: 422 }); ok('max must be ≥ min');
+  const pgPub = (await call('GET', '/api/public/go', undefined, { admin: false })).products.find((x) => x.id === pgx.id);
+  assert.equal(pgPub.category, 'Merch'); assert.equal(pgPub.batch, 'GO Batch 2'); assert.equal(pgPub.maxQty, 2); assert.equal(pgPub.payDeadline, '2026-01-10'); ok('product: kategori, batch, min/max, deadline bayar');
+  await call('POST', '/api/public/orders', { name: 'Lia', username: 'lia', contact: '081211112222', items: [{ productId: pgx.id, qty: 3 }] }, { form: true, admin: false, expect: 422 }); ok('max per person enforced');
+  const { order: lo } = await call('POST', '/api/public/orders', { name: 'Lia', username: 'lia', contact: '081211112222', items: [{ productId: pgx.id, qty: 2 }] }, { form: true, admin: false });
+  await call('POST', '/api/public/orders', { name: 'Lia', username: 'lia', contact: '081211112222', items: [{ productId: pgx.id, qty: 1 }] }, { form: true, admin: false, expect: 422 }); ok('max per person counts earlier orders');
+  const ckL = await call('POST', '/api/public/check', { orderId: lo.id, last4: '2222' }, { admin: false });
+  assert.equal(ckL.order.payDeadline, '2026-01-10'); ok('order shows payment deadline');
+  const ov = await call('GET', '/api/admin/orders?payment=overdue'); assert.ok(ov.rows.some((x) => x.id === lo.id)); ok('filter: lewat batas bayar');
+  const { order: lo2 } = await call('POST', '/api/public/orders', { name: 'Mia', username: 'mia', contact: '081233334444', items: [{ productId: pgx.id, qty: 1 }] }, { form: true, admin: false });
+  assert.equal((await call('GET', '/api/admin/products')).products.find((x) => x.id === pgx.id).participants, 2); ok('total peserta per produk');
+
+  // waiting list
+  await call('POST', '/api/public/waitlist', { productId: ps.id, name: 'Nia', username: 'nia', contact: '081255556666' }, { admin: false, expect: 422 }); ok('waitlist only when product not open');
+  const wl = await call('POST', '/api/public/waitlist', { productId: pgx.id, name: 'Nia', username: 'nia', contact: '081255556666', qty: 1 }, { admin: false });
+  assert.equal(wl.position, 1);
+  await call('POST', '/api/public/waitlist', { productId: pgx.id, name: 'Nia', username: 'nia', contact: '081255556666', qty: 1 }, { admin: false, expect: 409 }); ok('join waiting list (no duplicates)');
+  const wlist = await call('GET', `/api/admin/waitlist?productId=${pgx.id}`); const wid = wlist.waitlist[0].id;
+  await call('POST', `/api/admin/waitlist/${wid}/convert`, {}, { expect: 422 }); ok('convert blocked while quota full');
+  await call('PUT', `/api/admin/products/${pgx.id}`, { name: 'Lightstick', price: 50000, status: 'open', quota: 4, category: 'Merch', batch: 'GO Batch 2', minQty: 1, maxQty: 2 }, { form: true });
+  const conv = await call('POST', `/api/admin/waitlist/${wid}/convert`, {});
+  assert.ok(conv.order.id); assert.equal((await call('GET', '/api/admin/waitlist')).waitlist.find((w) => w.id === wid).status, 'converted'); ok('waiting list → order');
+
+  // overpayment & refund
+  await call('POST', '/api/admin/payments', { orderId: lo2.id, amount: 70000, type: 'Lunas', date: '2026-01-06', status: 'confirmed' }, { form: true, expect: 422 }); ok('overpayment needs explicit OK');
+  const { order: op } = await call('POST', '/api/admin/payments', { orderId: lo2.id, amount: 70000, type: 'Lunas', date: '2026-01-06', status: 'confirmed', allowOverpay: '1' }, { form: true });
+  assert.equal(op.overpaid, 20000); assert.equal(op.paymentStatus, 'Paid'); ok('overpayment recorded (lebih bayar 20.000)');
+  assert.ok((await call('GET', '/api/admin/orders?payment=overpaid')).rows.some((x) => x.id === lo2.id)); ok('filter: lebih bayar');
+  await call('POST', '/api/admin/payments', { orderId: lo2.id, amount: 90000, type: 'Refund', date: '2026-01-07' }, { form: true, expect: 422 }); ok('refund cannot exceed money received');
+  const { order: rf } = await call('POST', '/api/admin/payments', { orderId: lo2.id, amount: 20000, type: 'Refund', date: '2026-01-07', method: 'Transfer BCA' }, { form: true });
+  assert.equal(rf.paid, 50000); assert.equal(rf.overpaid, 0); assert.ok(rf.history.some((h) => h.text.startsWith('Refund'))); ok('refund reduces paid & is logged');
+  await call('POST', '/api/public/payments', { orderId: lo2.id, last4: '4444', amount: 1, type: 'Refund' }, { form: true, admin: false, expect: 422 }); ok('member cannot submit refunds');
+
+  // suppliers & purchases
+  const { supplier: sp } = await call('POST', '/api/admin/suppliers', { name: 'Seoul Merch Co', contact: 'wa.me/8210000' });
+  await call('POST', '/api/admin/purchases', { supplierId: sp.id, date: '2026-01-08', qty: 4, unitCost: 30000 }, { expect: 422 }); ok('purchase needs product or description');
+  const { purchase: pu } = await call('POST', '/api/admin/purchases', { supplierId: sp.id, productId: pgx.id, date: '2026-01-08', qty: 4, unitCost: 30000, paid: 50000 });
+  assert.equal(pu.total, 120000); assert.equal(pu.payStatus, 'Sebagian'); assert.equal(pu.remaining, 70000); ok('purchase total & supplier payment status');
+  const sups = await call('GET', '/api/admin/suppliers'); const spv = sups.suppliers.find((x) => x.id === sp.id);
+  assert.equal(spv.total, 120000); assert.equal(spv.remaining, 70000); assert.deepEqual(spv.products, ['Lightstick']); ok('supplier totals & products');
+  await call('DELETE', `/api/admin/suppliers/${sp.id}`, undefined, { expect: 409 }); ok('cannot delete supplier with purchases');
+  const rcP = await call('GET', `/api/admin/recap?productId=${pgx.id}`);
+  assert.equal(rcP.byProduct[0].cost, 120000); assert.equal(rcP.summary.pembelianSupplier, 120000); assert.equal(rcP.summary.utangSupplier, 70000); ok('recap uses supplier purchases as product cost');
+  assert.equal(rcP.summary.refund, 20000); ok('recap: refund total');
+  const rcAll2 = await call('GET', '/api/admin/recap');
+  assert.ok(rcAll2.ledger.some((l) => l.kind === 'Pembelian supplier' && l.keluar === 120000)); assert.ok(rcAll2.ledger.some((l) => l.kind === 'Refund ke member' && l.keluar === 20000));
+  assert.ok(rcAll2.weekly.length >= 1 && 'masuk' in rcAll2.weekly[0]); ok('recap: buku kas & mingguan');
+  await call('POST', '/api/admin/expenses', { date: '2026-01-08', category: 'Biaya admin', amount: 6500 });
+  assert.equal((await call('GET', '/api/admin/recap')).summary.biayaAdmin, 6500); ok('expense category: biaya admin');
+
+  // shipping recipient
+  const { order: shp } = await call('PATCH', `/api/admin/orders/${lo.id}/shipping`, { recipientName: 'Lia (kakak)', recipientPhone: '0812999', address: 'Jl. Mawar 1, Bandung', fee: 15000 });
+  assert.equal(shp.shipping.recipientName, 'Lia (kakak)'); assert.equal(shp.shippingFee, 15000); assert.equal(shp.total, 100000 + 15000); ok('shipping: penerima, alamat, ongkir');
+
+  // settings: currency, theme, profile
+  await call('PUT', '/api/admin/settings', { themeColor: 'red' }, { expect: 422 }); ok('theme color validated');
+  await call('PUT', '/api/admin/settings', { currency: 'MYR', themeColor: '#2a6f97', themeFont: 'Quicksand', profile: { displayName: 'Kak Nuk', email: 'nuk@example.com' } });
+  const pubSet = (await call('GET', '/api/public/go', undefined, { admin: false })).go;
+  assert.equal(pubSet.currencySymbol, 'RM'); assert.equal(pubSet.theme.color, '#2A6F97'); assert.equal(pubSet.theme.font, 'Quicksand');
+  assert.equal((await call('GET', '/api/admin/settings')).settings.adminProfile.displayName, 'Kak Nuk'); ok('settings: mata uang, warna, font, profil admin');
+  await call('POST', '/api/admin/payments', { orderId: lo.id, amount: 999999, type: 'Lunas', status: 'confirmed' }, { form: true, expect: 422 }).catch((e) => { throw e; });
+  const errCur = await fetch(BASE + '/api/admin/payments', { method: 'POST', headers: { 'X-Requested-With': 'go-manager', Cookie: cookie, 'Content-Type': 'application/json' }, body: JSON.stringify({ orderId: lo.id, amount: 999999, type: 'Lunas' }) }).then((r2) => r2.json());
+  assert.ok(errCur.error.includes('RM ')); ok('messages use chosen currency');
+  await call('PUT', '/api/admin/settings', { currency: 'IDR' });
+
+  // dashboard
+  const dsh = await call('GET', '/api/admin/dashboard');
+  assert.equal(dsh.chart.days.length, 30); assert.ok('modal' in dsh.totals && 'completed' in dsh.totals && 'waitlist' in dsh.totals); ok('dashboard: grafik 30 hari & total baru');
+
+  // backup & restore
+  const bk = await call('GET', '/api/admin/backup');
+  assert.equal(bk.app, 'go-manager'); assert.ok(bk.data.orders.length > 0 && bk.data.purchases.length === 1); assert.equal(bk.data.settings[0].trackingKey, undefined); ok('backup contains all data (no API key)');
+  await call('DELETE', `/api/admin/purchases/${pu.id}`);
+  await call('POST', '/api/admin/restore', { backup: '{"nope":1}' }, { form: true, expect: 422 }); ok('restore rejects foreign files');
+  const rs = await call('POST', '/api/admin/restore', { backup: new Blob([JSON.stringify(bk)], { type: 'application/json' }) }, { form: true });
+  assert.equal(rs.counts.purchases, 1); assert.equal((await call('GET', '/api/admin/purchases')).purchases.length, 1); ok('restore brings data back');
+
+  }
   // delete
   await call('DELETE', `/api/admin/orders/${o2.id}`); ok('delete order');
   await call('POST', '/api/admin/logout');

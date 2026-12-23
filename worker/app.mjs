@@ -7,7 +7,7 @@
 import GOCore from '../core/logic.js';
 
 const { createCore, ApiError } = GOCore;
-const COLLECTIONS = ['settings', 'products', 'members', 'orders', 'payments', 'expenses', 'notifications', 'vouchers', 'testimonials'];
+const COLLECTIONS = ['settings', 'products', 'members', 'orders', 'payments', 'expenses', 'notifications', 'vouchers', 'testimonials', 'waitlist', 'suppliers', 'purchases'];
 const SESSION_HOURS = 12;
 const MAX_UPLOAD = 5 * 1024 * 1024;
 const CHUNK = 1024 * 1024; // rows stay well under the 2 MB row limit

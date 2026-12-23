@@ -27,7 +27,19 @@ BASE=http://localhost:3000 ADMIN_PASSWORD=passwordRahasia npm test
 
 ---
 
-## Deploy ke Cloudflare (gratis, direkomendasikan)
+## Deploy ke Vercel (link `nama.vercel.app`)
+
+Versi Vercel ada di `api/handler.mjs`, `lib/` dan `vercel.json`. Halaman web dilayani sebagai file statis; data, foto produk, dan bukti bayar disimpan di **Postgres (Neon)** dari menu Storage Vercel. Logika bisnisnya sama persis dengan versi lain (`core/logic.js`), dan perubahan yang terjadi bersamaan diamankan (kuota tidak bisa jebol walau banyak yang order di detik yang sama).
+
+1. Upload isi folder ini ke repository GitHub.
+2. vercel.com → **Add New → Project** → pilih repo → **Framework Preset: Other** → **Deploy** (setelan lain sudah diatur di `vercel.json`).
+3. Di proyek: **Storage → Create Database → Neon** (paket Free) → **Connect** ke proyek ini. Vercel otomatis menambahkan `DATABASE_URL`.
+4. **Settings → Environment Variables**: tambahkan `ADMIN_PASSWORD` (password admin yang kuat). Opsional: `ADMIN_USERNAME` (default `admin`).
+5. **Deployments → ⋯ → Redeploy**, lalu buka `https://nama-proyek.vercel.app/admin`.
+
+Catatan: foto besar otomatis dikecilkan di browser sebelum diupload (batas upload Vercel 4,5 MB). Coba versi Vercel di komputer tanpa akun: `ADMIN_PASSWORD=rahasia123 npm run vercel:local` (memakai SQLite sebagai pengganti Postgres; tambah `SEED_DEMO=1` untuk data contoh).
+
+## Deploy ke Cloudflare
 
 Versi Cloudflare ada di folder `worker/` dan `wrangler.jsonc`:
 - halaman web dilayani sebagai static assets,
@@ -47,6 +59,10 @@ Catatan:
 - Domain sendiri: Worker → Settings → Domains & Routes → Add → Custom domain.
 - Backup: Rekap & Keuangan → Export Excel secara berkala.
 - Coba versi Cloudflare di komputer sendiri tanpa akun: `ADMIN_PASSWORD=rahasia123 npm run cf:local` → http://localhost:8787 (tambahkan `SEED_DEMO=1` untuk data contoh).
+
+### Link tanpa nama akun (`nama.pages.dev`)
+Tetap deploy Worker seperti di atas, lalu tambahkan proyek **Pages** dari repo yang sama:
+build command kosong, build output directory `public`. Di proyek Pages → **Settings → Bindings → Add → Service binding**: nama `BACKEND`, service = Worker GO Manager kamu. Lalu deploy ulang Pages. Folder `functions/` meneruskan `/api/*` dan `/files/*` ke Worker.
 
 ## Deploy online (server Node biasa)
 
@@ -105,6 +121,16 @@ Riwayat paket diambil langsung dari kurir dan disimpan sementara selama 20 menit
   - **Testimoni:** hanya member dengan order berstatus Arrived/Completed yang bisa mengirim (rating, cerita, foto opsional) lewat Cek Pesanan, 1 testimoni per order. Masuk sebagai "Menunggu"; admin memilih Tampilkan / Sembunyikan / Hapus. Di halaman GO hanya tampil nama depan.
   - **Pengumuman + hitung mundur:** banner info di halaman GO. Kalau tanggal hitung mundur dikosongkan, otomatis menghitung ke deadline produk open terdekat.
   - **FAQ & template pesan:** atur daftar tanya-jawab (tampil di halaman GO, menu FAQ di footer) dan template WA pengingat tagihan.
+- **Checkout Shopee (link per order dari admin):** setelah admin mengonfirmasi pembayaran, langsung muncul form untuk mengirim link checkout Shopee + keterangan order itu (keterangan terisi otomatis dari variasi pesanan, memakai "nama variasi di Shopee" jika diisi di produk, dan bisa diedit). Link & keterangan tampil di Cek Pesanan member dan tercatat di riwayat order. Bisa juga dikirim/diubah/ditarik dari detail order, plus tombol kirim via WA. Member menekan **Sudah checkout** (boleh isi no. pesanan Shopee) dan admin dapat notifikasi. Filter order: Perlu kirim link · Link terkirim, belum CO · Sudah CO. Teks keterangan default dan pesan WA diatur di Promo & Konten.
+- **Lama PO & berat:** tiap produk punya lama PO (hari) dan berat (gram); berat bisa beda per variasi. Total berat tampil di order, nota admin, dan rekap.
+- **Rekap lengkap:** tab **List order** (tabel member × variasi seperti sheet rekap GO, dengan total per variasi), **Harian** (order, uang masuk & pengeluaran per tanggal), Per variasi (jumlah yang harus dipesan ke supplier), CO Shopee, Pengiriman & berat (dengan alamat), **Voucher**, **Ongkir**, dan Status order; tab order/member/produk memuat berat, voucher, status CO, dan resi. Semua tab ikut di Export Excel lengkap dengan baris TOTAL.
+- **Dashboard lengkap:** omzet, pemasukan, modal, keuntungan, total order/customer/produk, GO aktif, pending payment, order selesai, belum lunas, lewat batas bayar, waiting list, **grafik penjualan 30 hari**, dan produk terlaris.
+- **Manajemen GO:** tiap produk punya kategori, nama GO/batch, kuota/stok (terjual & sisa), minimum order, maksimum per orang (dihitung dari semua order member itu), deadline order, **deadline pembayaran** (order yang lewat ditandai & bisa difilter), dan total peserta. Saat sold out/ditutup, member bisa **gabung waiting list**; admin melihatnya di menu Waiting list, bisa menghubungi via WA, lalu **Jadikan order** satu klik.
+- **Pembayaran:** lebih bayar (admin diminta konfirmasi dulu), **refund** (mengurangi uang diterima & tercatat di buku kas), filter lebih bayar/refund/lewat batas bayar.
+- **Supplier:** data supplier, catat pembelian (produk, jumlah, harga modal, total, sudah dibayar → status Lunas/Sebagian/Belum bayar). Pembelian yang dihubungkan ke produk otomatis menjadi modal produk itu di rekap (menggantikan modal per item, tidak dobel).
+- **Keuangan & laporan:** kategori Biaya admin, refund, utang ke supplier, **buku kas** (semua uang masuk/keluar + saldo), rekap **harian, mingguan, bulanan**, per periode, **Print laporan**, Export Excel/CSV.
+- **Pengiriman:** nama & no. HP penerima, alamat per order, ongkir (otomatis mengubah total), kurir, resi, status, tracking.
+- **Pengaturan:** warna utama website (preset atau bebas) & font judul, mata uang (simbol), profil admin, **backup data** (file JSON) & **restore**.
 - **Pengingat tagihan:** dari Pembayaran atau Dashboard → daftar member yang belum lunas, tombol **Kirim** membuka WhatsApp dengan pesan berisi sisa tagihan + link cek pesanan, lalu otomatis tercatat "sudah diingatkan". Ada tombol salin pesan dan filter "Belum diingatkan".
 - **Nota / invoice:** member bisa membuka nota di halaman sukses order & Cek Pesanan; admin dari detail order. Bisa dicetak atau disimpan sebagai PDF (lewat dialog print browser).
 - **Notifikasi** order & pembayaran baru (lonceng + toast, cek otomatis setiap 20 detik).

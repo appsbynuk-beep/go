@@ -10,7 +10,7 @@
   const STATUS_COLOR = { Pending: '#D9A85B', Confirmed: '#7E9DBF', Paid: '#7FAF8C', Ordered: '#A493C1', Shipped: '#6F95BC', Arrived: '#6EA7A8', Completed: '#4F8461', Cancelled: '#C9C1BB' };
   const SHIP_STATUSES = ['Belum dikirim', 'Dikemas', 'Dikirim', 'Dalam perjalanan', 'Diterima'];
   const PAY_TYPES = ['DP', 'Pelunasan', 'Lunas', 'Lainnya'];
-  const EXPENSE_CATS = ['Modal produk', 'Ongkir internasional', 'Ongkir domestik', 'Biaya tambahan', 'Lainnya'];
+  const EXPENSE_CATS = ['Modal produk', 'Ongkir internasional', 'Ongkir domestik', 'Biaya tambahan', 'Biaya admin', 'Lainnya'];
   let COURIERS = ['JNE', 'J&T Express', 'SiCepat', 'AnterAja', 'POS Indonesia', 'Ninja Xpress', 'Lion Parcel', 'TIKI', 'ID Express', 'SAP Express', 'Wahana', 'REX', 'Sentral Cargo'];
   const NAV = [
     { id: 'dashboard', label: 'Dashboard', icon: 'home' },
@@ -18,12 +18,18 @@
     { id: 'payments', label: 'Pembayaran', icon: 'card' },
     { id: 'members', label: 'Member', icon: 'users' },
     { id: 'products', label: 'Produk', icon: 'box' },
+    { id: 'waitlist', label: 'Waiting list', icon: 'hourglass' },
+    { id: 'suppliers', label: 'Supplier', icon: 'store' },
     { id: 'shipping', label: 'Pengiriman', icon: 'truck' },
     { id: 'finance', label: 'Rekap & Keuangan', icon: 'chart' },
     { id: 'konten', label: 'Promo & Konten', icon: 'gift' },
     { id: 'settings', label: 'Pengaturan', icon: 'gear' }
   ];
   const A = { admin: null, settings: null, products: [], notif: { unread: 0, latest: null, items: [] }, pendingPay: 0, preset: null, st: {}, timer: null };
+  const CUR_SYMBOLS = { IDR: 'Rp', MYR: 'RM', SGD: 'S$', USD: '$', PHP: '₱', THB: '฿' };
+  const THEME_FONTS = ['Fredoka', 'Nunito', 'Quicksand', 'Poppins', 'Baloo 2', 'Comfortaa', 'Playfair Display'];
+  const THEME_PRESETS = [['Burgundy', '#6E2139'], ['Pink', '#C2416B'], ['Ungu', '#6B3FA0'], ['Biru', '#2A6F97'], ['Hijau', '#2F7A5B'], ['Cokelat', '#7A4E2D'], ['Hitam', '#2B2B2B']];
+  function applyLook() { U.setCurrency(CUR_SYMBOLS[A.settings.currency || 'IDR']); U.applyTheme(A.settings.theme); }
   const ico = (n, s = 18) => icons[n].replace('<svg', `<svg width="${s}" height="${s}"`);
   const money = (v) => Number(String(v ?? '').replace(/[^\d]/g, '')) || 0;
   const fmtInput = (el) => el.addEventListener('input', () => { const v = el.value.replace(/\D/g, ''); el.value = v ? Number(v).toLocaleString('id-ID') : ''; });
@@ -64,12 +70,13 @@
   /* Shell, navigation, notifications                              */
   /* ============================================================ */
   async function shell() {
-    try { const r = await api('/api/admin/settings'); A.settings = r.settings; COURIERS = r.couriers.map((c) => c.name); A.trackingSupported = r.trackingSupported; } catch (e) { return err(e); }
+    try { const r = await api('/api/admin/settings'); A.settings = r.settings; COURIERS = r.couriers.map((c) => c.name); A.trackingSupported = r.trackingSupported; applyLook(); } catch (e) { return err(e); }
     root.innerHTML = `<div class="shell">
       <aside class="side" id="side">
         <div class="brand">${A.settings.logoWide ? `<img class="side-logo" src="${esc(A.settings.logoWide)}" alt="${esc(A.settings.goName)}"><span class="sr-only" id="sideName">${esc(A.settings.goName)}</span>` : `<img src="img/mascot-fox.png" alt=""><div><b id="sideName">${esc(A.settings.goName)}</b><span>Admin</span></div>`}</div>
-        ${NAV.map((n) => `<a class="nav-a" href="#${n.id}" data-nav="${n.id}">${icons[n.icon]}<span>${n.label}</span>${n.id === 'payments' ? '<span class="n" id="navPay" hidden></span>' : ''}</a>`).join('')}
+        ${NAV.map((n) => `<a class="nav-a" href="#${n.id}" data-nav="${n.id}">${icons[n.icon]}<span>${n.label}</span>${n.id === 'payments' ? '<span class="n" id="navPay" hidden></span>' : ''}${n.id === 'waitlist' ? '<span class="n" id="navWait" hidden></span>' : ''}</a>`).join('')}
         <div class="foot">
+          <a class="side-me" href="#settings"><span class="av">${esc((A.settings.adminProfile?.displayName || A.admin.username || 'A').trim().charAt(0).toUpperCase())}</span><span><b>${esc(A.settings.adminProfile?.displayName || A.admin.username)}</b><small>@${esc(A.admin.username)}</small></span></a>
           <a class="nav-a" href="index.html" target="_blank" rel="noopener">${icons.ext}<span>Lihat halaman GO</span></a>
           <button class="nav-a" id="logout">${icons.logout}<span>Keluar</span></button>
         </div>
@@ -125,6 +132,7 @@
         if (['dashboard', 'orders', 'payments'].includes(A.page) && !document.querySelector('.sheet')) refresh();
       }
       A.notif = n; A.pendingPay = p.total;
+      const nw = document.getElementById('navWait'); if (nw) { nw.hidden = !n.waitlist; nw.textContent = n.waitlist; }
       const dot = document.getElementById('bellDot');
       if (dot) { dot.hidden = !n.unread; dot.textContent = n.unread > 9 ? '9+' : n.unread; }
       const np = document.getElementById('navPay');
@@ -176,15 +184,27 @@
       <span class="spacer"></span>
       <div class="quick"><button class="btn btn-primary btn-sm" data-act="order">${ico('plus', 16)} Order</button><button class="btn btn-ghost btn-sm" data-act="pay">${ico('card', 16)} Catat bayar</button><button class="btn btn-ghost btn-sm" data-act="remind">${ico('send', 16)} Pengingat</button><button class="btn btn-ghost btn-sm" data-act="product">${ico('box', 16)} Produk</button></div></div>
       <div class="stats">
-        ${stat('Total order', t.orders, 'bag', t.cancelled ? `${t.cancelled} dibatalkan` : 'Order aktif', 'orders')}
-        ${stat('Total member', t.members, 'users', 'Terdaftar', 'members')}
-        ${stat('Total produk', t.products, 'box', `${t.openProducts} sedang open`, 'products')}
-        ${stat('Total transaksi', rp(t.transaksi), 'receipt', 'Nilai semua order aktif', 'finance')}
+        ${stat('Total omzet', rp(t.transaksi), 'receipt', 'Nilai semua order aktif', 'finance')}
         ${stat('Pemasukan', rp(t.pemasukan), 'wallet', 'Pembayaran terkonfirmasi', 'payments')}
-        ${stat('Belum lunas', rp(t.belumLunas), 'clock', 'Sisa tagihan member', 'orders', false, { payment: 'unpaid-all' })}
-        ${stat('Pengeluaran', rp(t.pengeluaran), 'chart', 'Modal + ongkir + biaya', 'finance')}
-        ${stat('Profit bersih', rp(t.profit), 'trend', `Estimasi jika lunas: ${rp(t.estimasiProfit)}`, 'finance', true)}
+        ${stat('Total modal', rp(t.modal), 'box', `Total pengeluaran ${rp(t.pengeluaran)}`, 'finance')}
+        ${stat('Keuntungan bersih', rp(t.profit), 'trend', `Estimasi jika lunas: ${rp(t.estimasiProfit)}`, 'finance', true)}
       </div>
+      <div class="stats mini">
+        ${stat('Total order', t.orders, 'bag', t.cancelled ? `${t.cancelled} dibatalkan` : 'Order aktif', 'orders')}
+        ${stat('Total customer', t.members, 'users', 'Terdaftar', 'members')}
+        ${stat('Total produk', t.products, 'box', 'Semua produk', 'products')}
+        ${stat('GO aktif', t.openProducts, 'gift', 'Produk sedang open', 'products')}
+        ${stat('Pending payment', t.pending, 'card', 'Bukti menunggu dicek', 'payments', false, null)}
+        ${stat('Order selesai', t.completed, 'check', 'Status Completed', 'orders', false, { status: 'Completed' })}
+        ${stat('Belum lunas', rp(t.belumLunas), 'clock', 'Sisa tagihan member', 'orders', false, { payment: 'unpaid-all' })}
+        ${stat('Lewat batas bayar', t.overdue, 'clock', 'Belum lunas & lewat deadline', 'orders', false, { payment: 'overdue' })}
+        ${stat('Waiting list', t.waitlist, 'users', 'Menunggu slot', 'waitlist')}
+      </div>
+      <section class="card card-pad chart-card"><div class="card-title"><h2>Penjualan 30 hari terakhir</h2>
+        <div class="chart-legend"><span><i class="lg-bar"></i>Omzet (order masuk)</span><span><i class="lg-line"></i>Uang masuk</span></div></div>
+        ${salesChart(d.chart)}
+        <div class="chart-sum"><span>Omzet <b>${rp(d.chart.omzet.reduce((a, b) => a + b, 0))}</b></span><span>Uang masuk <b>${rp(d.chart.masuk.reduce((a, b) => a + b, 0))}</b></span><span>Order <b>${d.chart.orders.reduce((a, b) => a + b, 0)}</b></span></div>
+      </section>
       <div class="dash-grid">
         <div class="stack">
           ${d.pendingPayments.length ? `<section class="card card-pad"><div class="card-title"><h2>Perlu dikonfirmasi</h2><a href="#payments" class="small">Lihat semua</a></div>
@@ -206,6 +226,8 @@
           <section class="card card-pad"><div class="card-title"><h2>Status pembayaran</h2></div>
             <dl class="kv">${['Paid', 'Partial', 'Unpaid'].map((s) => `<dt>${payBadge(s)} <span class="small">${d.payStatus[s].count} order</span></dt><dd>${rp(s === 'Paid' ? d.payStatus[s].total : d.payStatus[s].remaining)}${s !== 'Paid' ? '<div class="xs muted" style="font-weight:500">sisa tagihan</div>' : ''}</dd>`).join('')}</dl>
           </section>
+          ${d.topProducts.length ? `<section class="card card-pad"><div class="card-title"><h2>Produk terlaris</h2></div>
+            ${d.topProducts.map((p, i) => `<div class="top-row"><span class="rank">${i + 1}</span><div style="flex:1;min-width:0"><div class="cell-main">${esc(p.name)}</div><div class="bar"><i style="width:${(p.value / d.topProducts[0].value) * 100}%"></i></div></div><div class="num small"><b>${p.qty} pcs</b><div class="muted">${rp(p.value)}</div></div></div>`).join('')}</section>` : ''}
           <section class="card card-pad"><div class="card-title"><h2>Deadline terdekat</h2></div>
             ${d.deadlines.length ? d.deadlines.map((p) => { const dl = U.daysUntil(p.deadline); return `<div class="row" style="padding:8px 0;border-bottom:1px solid var(--line)"><div style="min-width:0;flex:1"><div class="cell-main">${esc(p.name)}</div><div class="cell-sub">${p.sold}${p.quota != null ? ` / ${p.quota}` : ''} terjual</div></div><span class="badge ${dl <= 3 ? 'b-bad' : 'b-gray'}">${dl === 0 ? 'Hari ini' : `${dl} hari lagi`}</span></div>`; }).join('') : '<p class="muted small" style="margin:0">Tidak ada produk open dengan deadline.</p>'}
           </section>
@@ -221,6 +243,17 @@
     bindPaymentActions(c);
   }
 
+  /** 30-day sales chart: bars = order value per day, line = money in per day. Plain SVG. */
+  function salesChart(ch) {
+    const W = 720; const H = 200; const P = { l: 8, r: 8, t: 12, b: 26 };
+    const max = Math.max(1, ...ch.omzet, ...ch.masuk);
+    const n = ch.days.length; const bw = (W - P.l - P.r) / n;
+    const y = (v) => P.t + (H - P.t - P.b) * (1 - v / max);
+    const bars = ch.days.map((d, i) => `<rect class="cb" x="${(P.l + i * bw + bw * 0.18).toFixed(1)}" y="${y(ch.omzet[i]).toFixed(1)}" width="${(bw * 0.64).toFixed(1)}" height="${(H - P.b - y(ch.omzet[i])).toFixed(1)}" rx="3"><title>${fmtDate(d)}: omzet ${rp(ch.omzet[i])} · ${ch.orders[i]} order · uang masuk ${rp(ch.masuk[i])}</title></rect>`).join('');
+    const pts = ch.masuk.map((v, i) => `${(P.l + i * bw + bw / 2).toFixed(1)},${y(v).toFixed(1)}`).join(' ');
+    const labels = ch.days.map((d, i) => (i % 5 === 0 || i === n - 1 ? `<text x="${(P.l + i * bw + bw / 2).toFixed(1)}" y="${H - 8}" text-anchor="middle">${Number(d.slice(8))}/${Number(d.slice(5, 7))}</text>` : '')).join('');
+    return `<div class="chart-wrap"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Grafik penjualan 30 hari"><line x1="${P.l}" x2="${W - P.r}" y1="${H - P.b}" y2="${H - P.b}" class="ax"/>${bars}<polyline points="${pts}" class="cl"/>${ch.masuk.map((v, i) => (v ? `<circle cx="${(P.l + i * bw + bw / 2).toFixed(1)}" cy="${y(v).toFixed(1)}" r="3" class="cd"><title>${fmtDate(ch.days[i])}: uang masuk ${rp(v)}</title></circle>` : '')).join('')}${labels}</svg></div>`;
+  }
   function ordersTable(rows, { compact = false } = {}) {
     return `<div class="tbl-wrap"><table class="tbl stack"><thead><tr><th>Order</th><th>Member</th>${compact ? '' : '<th>Produk</th>'}<th class="num">Total</th>${compact ? '' : '<th class="num">Sisa</th>'}<th>Bayar</th><th>Status</th></tr></thead><tbody>
       ${rows.map((o) => `<tr class="click" data-order="${esc(o.id)}" tabindex="0">
@@ -247,7 +280,11 @@
       if (!cf && !rj) return;
       e.stopImmediatePropagation();
       try {
-        if (cf) { await api(`/api/admin/payments/${cf.dataset.confirm}/status`, { method: 'PATCH', body: { status: 'confirmed' } }); toast('Pembayaran dikonfirmasi', 'ok'); }
+        if (cf) {
+          const send = (over) => api(`/api/admin/payments/${cf.dataset.confirm}/status`, { method: 'PATCH', body: { status: 'confirmed', allowOverpay: !!over } });
+          const r = await send(false).catch((x) => withOverpay(x, send)); toast(r.order && r.order.overpaid ? `Dikonfirmasi · lebih bayar ${rp(r.order.overpaid)}` : 'Pembayaran dikonfirmasi', 'ok');
+          if (r.order && r.order.shopee && r.order.shopee.state === 'waiting') { pollNotif(true); shopeeSheet(r.order, { afterConfirm: true, onClose: after || refresh }); return; }
+        }
         else {
           const reason = await dialog({ title: 'Tolak pembayaran?', message: 'Tulis alasan agar member tahu (opsional).', input: true, placeholder: 'Contoh: nominal tidak sesuai', ok: 'Tolak', danger: true });
           if (reason === null) return;
@@ -255,7 +292,7 @@
         }
         pollNotif(true);
         after ? after() : refresh();
-      } catch (x) { err(x); }
+      } catch (x) { if (!x.cancelled) err(x); }
     });
   }
 
@@ -264,8 +301,8 @@
   /* ============================================================ */
   async function pageOrders(c) {
     await loadProducts();
-    const st = A.st.orders || (A.st.orders = { q: '', status: '', payment: '', productId: '', from: '', to: '', page: 1 });
-    if (A.preset) { Object.assign(st, { q: '', status: '', payment: '', productId: '', from: '', to: '', page: 1 }, A.preset); A.preset = null; }
+    const st = A.st.orders || (A.st.orders = { q: '', status: '', payment: '', productId: '', shopee: '', from: '', to: '', page: 1 });
+    if (A.preset) { Object.assign(st, { q: '', status: '', payment: '', productId: '', shopee: '', from: '', to: '', page: 1 }, A.preset); A.preset = null; }
     c.innerHTML = `<div class="fade-in">
       <div class="toolbar">
         <input class="input grow" id="oq" type="search" placeholder="Cari Order ID, nama, @username, resi…" value="${esc(st.q)}" aria-label="Cari order">
@@ -273,8 +310,10 @@
         <select class="select" id="opay" aria-label="Status bayar"><option value="">Semua pembayaran</option>
           <option value="Unpaid" ${st.payment === 'Unpaid' ? 'selected' : ''}>Belum bayar</option><option value="Partial" ${st.payment === 'Partial' ? 'selected' : ''}>Sebagian (DP)</option>
           <option value="unpaid-all" ${st.payment === 'unpaid-all' ? 'selected' : ''}>Belum lunas (semua)</option>
-          <option value="Paid" ${st.payment === 'Paid' ? 'selected' : ''}>Lunas</option><option value="pending" ${st.payment === 'pending' ? 'selected' : ''}>Bukti perlu dicek</option></select>
+          <option value="Paid" ${st.payment === 'Paid' ? 'selected' : ''}>Lunas</option><option value="pending" ${st.payment === 'pending' ? 'selected' : ''}>Bukti perlu dicek</option>
+          <option value="overdue" ${st.payment === 'overdue' ? 'selected' : ''}>Lewat batas bayar</option><option value="overpaid" ${st.payment === 'overpaid' ? 'selected' : ''}>Lebih bayar</option><option value="refund" ${st.payment === 'refund' ? 'selected' : ''}>Ada refund</option></select>
         <select class="select" id="oprod" aria-label="Produk">${productOptions(st.productId)}</select>
+        <select class="select" id="osho" aria-label="Checkout Shopee"><option value="">CO Shopee: semua</option><option value="waiting" ${st.shopee === 'waiting' ? 'selected' : ''}>Perlu kirim link Shopee</option><option value="sent" ${st.shopee === 'sent' ? 'selected' : ''}>Link terkirim, belum CO</option><option value="done" ${st.shopee === 'done' ? 'selected' : ''}>Sudah CO Shopee</option></select>
         <input class="input" type="date" id="ofrom" value="${esc(st.from)}" aria-label="Dari tanggal"><input class="input" type="date" id="oto" value="${esc(st.to)}" aria-label="Sampai tanggal">
         <button class="btn btn-plain btn-sm" id="oreset">Reset</button>
         <span class="spacer"></span>
@@ -298,6 +337,7 @@
     document.getElementById('ost').onchange = (e) => set('status', e.target.value);
     document.getElementById('opay').onchange = (e) => set('payment', e.target.value);
     document.getElementById('oprod').onchange = (e) => set('productId', e.target.value);
+    document.getElementById('osho').onchange = (e) => set('shopee', e.target.value);
     document.getElementById('ofrom').onchange = (e) => set('from', e.target.value);
     document.getElementById('oto').onchange = (e) => set('to', e.target.value);
     document.getElementById('oreset').onclick = () => { A.preset = {}; refresh(); };
@@ -323,7 +363,12 @@
       try { await api(`/api/admin/orders/${encodeURIComponent(o.id)}`, { method: 'PUT', body: { status: s, statusNote: b.querySelector('#ostatusNote').value } }); toast(`Status: ${s}`, 'ok'); orderSheet(o.id); } catch (e) { err(e); }
     };
     b.querySelector('#oaddPay')?.addEventListener('click', () => paymentEditor(o));
+    b.querySelector('#orefund')?.addEventListener('click', () => paymentEditor(o, null, { refund: true }));
     b.querySelector('#oship').onclick = () => shippingEditor(o);
+    b.querySelector('#oshEdit')?.addEventListener('click', () => shopeeSheet(o, { onClose: () => orderSheet(o.id) }));
+    b.querySelector('#oshDone')?.addEventListener('click', async () => {
+      try { await api(`/api/admin/orders/${encodeURIComponent(o.id)}/shopee`, { method: 'PATCH', body: { done: !o.shopee.done, orderNo: b.querySelector('#oshNo').value } }); toast(o.shopee.done ? 'Status CO dibuka lagi' : 'Ditandai sudah CO Shopee ♡', 'ok'); orderSheet(o.id); } catch (e) { err(e); }
+    });
     b.querySelector('#otrackBtn')?.addEventListener('click', () => runTrack(o, b.querySelector('#otrack')));
     b.querySelector('#omember')?.addEventListener('click', (e) => { e.preventDefault(); memberSheet(o.memberId); });
     b.addEventListener('click', async (e) => {
@@ -342,6 +387,44 @@
       try { await api(`/api/admin/orders/${encodeURIComponent(o.id)}`, { method: 'DELETE' }); toast('Order dihapus'); closeSheet(); } catch (x) { err(x); }
     };
   }
+  const SHOPEE_BADGE = { none: '<span class="badge b-gray">Belum ada link</span>', waiting: '<span class="badge b-warn">Perlu kirim link</span>', sent: '<span class="badge b-info">Link terkirim · belum CO</span>', done: '<span class="badge b-ok">Sudah CO</span>' };
+  function fillShopee(o) {
+    const link = new URL('index.html#cek', location.href).href;
+    const map = { nama: o.memberName, go: A.settings.goName, order: o.id, linkshopee: o.shopee.link, keterangan: o.shopee.note || '', link };
+    return String(A.settings.shopeeTemplate || '').replace(/\{(\w+)\}/g, (m, k) => map[k] ?? m);
+  }
+  /** Send / edit the Shopee checkout link for one order. It shows up in the member's Cek Pesanan. */
+  function shopeeSheet(o, { afterConfirm = false, onClose = refresh } = {}) {
+    const sh = o.shopee;
+    const el = openSheet({ title: `Link checkout Shopee · ${o.id}`, onClose,
+      body: `${afterConfirm ? '<div class="alert alert-ok" style="margin-bottom:14px">Pembayaran sudah dikonfirmasi ♡ Kirim link checkout Shopee untuk member ini.</div>' : ''}
+        <div class="box small" style="margin-bottom:14px"><b>${esc(o.memberName)}</b> · @${esc(o.username)}<div class="muted">${o.items.map((i) => `${esc(i.name)}${i.variant ? ` (${esc(i.variant)})` : ''} ×${i.qty}`).join(', ')}</div></div>
+        <form id="shf" novalidate>
+          <div class="field" data-f="link"><label class="req" for="sh-l">Link checkout Shopee</label><input class="input" id="sh-l" name="link" inputmode="url" maxlength="500" value="${esc(sh.link)}" placeholder="https://shopee.co.id/..."></div>
+          <div class="field"><label for="sh-n">Keterangan untuk member</label><textarea class="textarea" id="sh-n" name="note" maxlength="800" style="min-height:90px">${esc(sh.note || sh.suggestedNote || '')}</textarea>
+            <span class="hint">Sudah terisi otomatis dari variasi pesanan, boleh diubah. Teks default-nya bisa diatur di Promo & Konten.</span></div>
+          <div id="sherr"></div></form>
+        <p class="small muted" style="margin:0">Setelah disimpan, link & keterangan langsung muncul di <b>Cek Pesanan</b> member dan tercatat di riwayat ordernya.</p>`,
+      foot: `${sh.link ? '<button class="btn btn-danger left" id="shDel">Tarik link</button>' : ''}<button class="btn btn-ghost" data-close>${afterConfirm ? 'Nanti saja' : 'Batal'}</button><button class="btn btn-primary" id="shSave">Simpan & tampilkan</button>` });
+    const f = el.querySelector('#shf');
+    const done = (order) => {
+      const b = el.querySelector('.sheet-body');
+      b.innerHTML = `<div class="alert alert-ok">Link checkout sudah tampil di Cek Pesanan ${esc(order.memberName)} ♡</div>
+        <p class="small">Mau kabari member lewat WhatsApp juga?</p>
+        <div class="row"><a class="btn btn-wa" target="_blank" rel="noopener" href="${waLink(order.contact, fillShopee(order))}">${ico('wa', 16)} Kirim via WA</a><button class="btn btn-ghost" id="shCopy">${ico('copy', 16)} Salin pesan</button></div>`;
+      b.querySelector('#shCopy').onclick = async () => toast((await copyText(fillShopee(order))) ? 'Pesan disalin' : 'Gagal menyalin', 'ok');
+      el.querySelector('.sheet-foot').innerHTML = '<button class="btn btn-primary" data-close>Selesai</button>';
+    };
+    el.querySelector('#shSave').onclick = async () => {
+      if (!/^https:\/\/\S+$/i.test(f.link.value.trim())) return setErrors(f, { link: 'Tempel link Shopee yang diawali https://' });
+      try { const r = await api(`/api/admin/orders/${encodeURIComponent(o.id)}/shopee`, { method: 'PATCH', body: { link: f.link.value.trim(), note: f.note.value.trim() } }); toast('Link checkout tersimpan ♡', 'ok'); done(r.order); }
+      catch (x) { if (x.status === 401) return err(x); setErrors(f, x.fields); el.querySelector('#sherr').innerHTML = `<div class="alert alert-bad">${esc(x.message)}</div>`; }
+    };
+    el.querySelector('#shDel')?.addEventListener('click', async () => {
+      if (!(await dialog({ title: 'Tarik link checkout?', message: 'Link & keterangan akan hilang dari Cek Pesanan member.', ok: 'Tarik link', danger: true }))) return;
+      try { await api(`/api/admin/orders/${encodeURIComponent(o.id)}/shopee`, { method: 'PATCH', body: { link: '', note: '' } }); toast('Link ditarik'); closeSheet(); } catch (x) { err(x); }
+    });
+  }
   function orderDetailHtml(o) {
     const sh = o.shipping || {};
     return `
@@ -355,16 +438,24 @@
       <div class="section-label">Produk</div>
       <div class="box"><table class="tbl"><tbody>${o.items.map((i) => `<tr><td>${esc(i.name)}${i.variant ? `<div class="cell-sub">${esc(i.variant)}</div>` : ''}</td><td class="num">${rp(i.price)} × ${i.qty}</td><td class="num"><b>${rp(i.subtotal)}</b></td></tr>`).join('')}</tbody></table>
         <dl class="kv" style="margin-top:10px"><dt>Subtotal produk</dt><dd>${rp(o.itemsTotal)}</dd>${o.discount ? `<dt>Voucher <span class="badge b-accent">${esc(o.voucherCode)}</span></dt><dd>−${rp(o.discount)}</dd>` : ''}${o.shippingFee ? `<dt>Ongkir</dt><dd>${rp(o.shippingFee)}</dd>` : ''}${o.extraFee ? `<dt>Biaya tambahan</dt><dd>${rp(o.extraFee)}</dd>` : ''}
-        <dt class="total">Total</dt><dd class="total">${rp(o.total)}</dd><dt>Sudah dibayar</dt><dd style="color:var(--ok)">${rp(o.paid)}</dd><dt>Sisa tagihan</dt><dd style="color:${o.remaining ? 'var(--bad)' : 'var(--ok)'}">${rp(o.remaining)}</dd></dl></div>
-      <div class="section-label row"><span>Pembayaran</span><span class="spacer"></span>${o.status !== 'Cancelled' && o.remaining > 0 ? `<button class="btn btn-soft btn-sm" id="oaddPay">${ico('plus', 15)} Catat pembayaran</button>` : ''}</div>
+        <dt class="total">Total</dt><dd class="total">${rp(o.total)}</dd>${o.weight ? `<dt>Total berat</dt><dd>${U.fmtWeight(o.weight)}</dd>` : ''}<dt>Sudah dibayar</dt><dd style="color:var(--ok)">${rp(o.paid)}</dd><dt>Sisa tagihan</dt><dd style="color:${o.remaining ? 'var(--bad)' : 'var(--ok)'}">${rp(o.remaining)}</dd>${o.overpaid ? `<dt><span class="badge b-warn">Lebih bayar</span></dt><dd style="color:var(--warn,#B07A12)">${rp(o.overpaid)}</dd>` : ''}${o.payDeadline ? `<dt>Batas pembayaran</dt><dd${o.overdue ? ' style="color:var(--bad)"' : ''}>${fmtDate(o.payDeadline)}${o.overdue ? ' · lewat' : ''}</dd>` : ''}</dl></div>
+      <div class="section-label row"><span>Pembayaran</span><span class="spacer"></span>${o.paid > 0 ? `<button class="btn btn-ghost btn-sm" id="orefund">${ico('back', 15)} Refund${o.overpaid ? ' kelebihan' : ''}</button>` : ''}${o.status !== 'Cancelled' && o.remaining > 0 ? `<button class="btn btn-soft btn-sm" id="oaddPay">${ico('plus', 15)} Catat pembayaran</button>` : ''}</div>
       <div class="box">${o.payments.length ? `<table class="tbl stack"><tbody>${o.payments.map((p) => `<tr>
-        ${td('Tanggal', `<div class="cell-main">${esc(p.type)} · ${rp(p.amount)}</div><div class="cell-sub">${fmtDate(p.date)}${p.method ? ` · ${esc(p.method)}` : ''}${p.source === 'member' ? ' · dari member' : ''}</div>${p.rejectReason ? `<div class="cell-sub" style="color:var(--bad)">${esc(p.rejectReason)}</div>` : ''}`, 'first')}
+        ${td('Tanggal', `<div class="cell-main"${p.type === 'Refund' ? ' style="color:var(--bad)"' : ''}>${esc(p.type)} · ${p.type === 'Refund' ? '−' : ''}${rp(p.amount)}</div><div class="cell-sub">${fmtDate(p.date)}${p.method ? ` · ${esc(p.method)}` : ''}${p.source === 'member' ? ' · dari member' : ''}</div>${p.rejectReason ? `<div class="cell-sub" style="color:var(--bad)">${esc(p.rejectReason)}</div>` : ''}`, 'first')}
         ${td('Bukti', p.proof ? `<a href="#" data-zoom="${esc(p.proof)}"><img class="mini-thumb" src="${esc(p.proof)}" alt="Bukti"></a>` : '<span class="small muted">—</span>')}
         ${td('Status', badge(p.status))}
         ${td('', `<div class="row" style="justify-content:flex-end;gap:4px">${p.status === 'pending' ? `<button class="btn btn-ok btn-sm" data-confirm="${p.id}">Konfirmasi</button><button class="btn btn-danger btn-sm" data-reject="${p.id}">Tolak</button>` : ''}<button class="btn btn-plain btn-sm" data-pedit="${p.id}" aria-label="Edit">${ico('edit', 15)}</button><button class="btn btn-plain btn-sm" data-pdel="${p.id}" aria-label="Hapus">${ico('trash', 15)}</button></div>`, 'right')}
       </tr>`).join('')}</tbody></table>` : '<p class="muted small" style="margin:0">Belum ada pembayaran.</p>'}</div>
+      ${o.status !== 'Cancelled' || o.shopee.link ? `<div class="section-label row"><span>Checkout Shopee</span><span class="spacer"></span><button class="btn btn-soft btn-sm" id="oshEdit">${ico(o.shopee.link ? 'edit' : 'send', 15)} ${o.shopee.link ? 'Ubah link' : 'Kirim link checkout'}</button></div>
+      <div class="box">
+        <div class="row" style="margin-bottom:${o.shopee.link ? '8px' : '0'}">${SHOPEE_BADGE[o.shopee.state]}<span class="small muted">${o.shopee.state === 'none' ? 'Kirim link setelah pembayaran dikonfirmasi' : o.shopee.state === 'waiting' ? 'Pembayaran sudah masuk, link belum dikirim' : o.shopee.done ? `${o.shopee.doneBy === 'member' ? 'Dikonfirmasi member' : 'Ditandai admin'}${o.shopee.doneAt ? ` · ${fmtDateTime(o.shopee.doneAt)}` : ''}` : `Link dikirim ${o.shopee.sentAt ? fmtDateTime(o.shopee.sentAt) : ''}`}</span></div>
+        ${o.shopee.link ? `<p class="small" style="margin:0 0 4px;word-break:break-all"><a href="${esc(o.shopee.link)}" target="_blank" rel="noopener noreferrer">${esc(o.shopee.link)}</a></p>${o.shopee.note ? `<p class="small muted pre" style="margin:0">${esc(o.shopee.note)}</p>` : ''}
+        <div class="row" style="margin-top:10px"><input class="input" id="oshNo" placeholder="No. pesanan Shopee (opsional)" value="${esc(o.shopee.orderNo)}" style="flex:1;min-width:160px">
+          <button class="btn ${o.shopee.done ? 'btn-ghost' : 'btn-ok'} btn-sm" id="oshDone">${o.shopee.done ? 'Buka lagi' : 'Tandai sudah CO'}</button>
+          ${!o.shopee.done ? `<a class="btn btn-wa btn-sm" target="_blank" rel="noopener" href="${waLink(o.contact, fillShopee(o))}">${ico('wa', 15)} Kirim via WA</a>` : ''}</div>` : ''}
+      </div>` : ''}
       <div class="section-label row"><span>Pengiriman</span><span class="spacer"></span><button class="btn btn-soft btn-sm" id="oship">${ico('truck', 15)} Update pengiriman</button></div>
-      <div class="box"><dl class="kv"><dt>Status</dt><dd>${badge(sh.status || 'Belum dikirim')}</dd><dt>Kurir</dt><dd>${esc(sh.courier || '—')}</dd><dt>No. resi</dt><dd class="mono">${esc(sh.resi || '—')}</dd><dt>Estimasi tiba</dt><dd>${sh.eta ? fmtDate(sh.eta) : '—'}</dd></dl>
+      <div class="box"><dl class="kv"><dt>Penerima</dt><dd>${esc(sh.recipientName || o.memberName)}${sh.recipientPhone ? ` · ${esc(sh.recipientPhone)}` : ''}</dd><dt>Alamat</dt><dd class="pre">${esc(sh.address || o.memberAddress || '—')}</dd><dt>Ongkir</dt><dd>${rp(o.shippingFee || 0)}</dd><dt>Status</dt><dd>${badge(sh.status || 'Belum dikirim')}</dd><dt>Kurir</dt><dd>${esc(sh.courier || '—')}</dd><dt>No. resi</dt><dd class="mono">${esc(sh.resi || '—')}</dd><dt>Estimasi tiba</dt><dd>${sh.eta ? fmtDate(sh.eta) : '—'}</dd></dl>
         ${sh.resi ? `<button class="btn btn-ghost btn-sm" style="margin-top:12px" id="otrackBtn">${ico('search', 15)} Lacak resi</button><div id="otrack"></div>` : ''}</div>
       ${o.orderLink || o.orderProof || o.note || o.adminNote ? `<div class="section-label">Info tambahan</div><div class="box small">
         ${o.orderLink ? `<p>Link order: <a href="${esc(o.orderLink)}" target="_blank" rel="noopener noreferrer">${esc(o.orderLink)}</a></p>` : ''}
@@ -397,8 +488,8 @@
         <button type="button" class="btn btn-soft btn-sm" id="eadd">${ico('plus', 15)} Tambah produk</button>
         <div class="section-label">Biaya & status</div>
         <div class="box"><div class="grid-3">
-          <div class="field"><label for="e-ship">Ongkir ke member</label><div class="prefix"><span>Rp</span><input class="input" id="e-ship" name="shippingFee" inputmode="numeric" value="${isEdit && o.shippingFee ? o.shippingFee.toLocaleString('id-ID') : ''}" placeholder="0"></div></div>
-          <div class="field"><label for="e-extra">Biaya tambahan</label><div class="prefix"><span>Rp</span><input class="input" id="e-extra" name="extraFee" inputmode="numeric" value="${isEdit && o.extraFee ? o.extraFee.toLocaleString('id-ID') : ''}" placeholder="0"></div></div>
+          <div class="field"><label for="e-ship">Ongkir ke member</label><div class="prefix"><span>${esc(U.curSymbol())}</span><input class="input" id="e-ship" name="shippingFee" inputmode="numeric" value="${isEdit && o.shippingFee ? o.shippingFee.toLocaleString('id-ID') : ''}" placeholder="0"></div></div>
+          <div class="field"><label for="e-extra">Biaya tambahan</label><div class="prefix"><span>${esc(U.curSymbol())}</span><input class="input" id="e-extra" name="extraFee" inputmode="numeric" value="${isEdit && o.extraFee ? o.extraFee.toLocaleString('id-ID') : ''}" placeholder="0"></div></div>
           <div class="field"><label for="e-status">Status</label><select class="select" id="e-status" name="status">${ORDER_STATUSES.map((s) => `<option ${s === (isEdit ? o.status : 'Confirmed') ? 'selected' : ''}>${s}</option>`).join('')}</select></div>
         </div><p class="hint" style="margin:-6px 0 12px">Ongkir & biaya tambahan ditagihkan ke member dan masuk ke total order.</p>
           <div class="field" data-f="voucherCode" style="max-width:280px;margin:0"><label for="e-vc">Kode voucher</label><input class="input mono" id="e-vc" name="voucherCode" value="${esc(isEdit ? o.voucherCode || '' : '')}" placeholder="Kosongkan jika tidak ada" autocapitalize="characters"><span class="hint">Potongan dihitung otomatis saat disimpan.</span></div></div>
@@ -516,6 +607,10 @@
       title: `Pengiriman ${o.id}`, onClose: () => orderSheet(o.id),
       body: `<form id="sf" novalidate>
         <div class="box" style="margin-bottom:16px"><div class="cell-main">${esc(o.memberName)} · @${esc(o.username)}</div><div class="cell-sub">${esc(o.items.map((i) => `${i.name}${i.variant ? ` (${i.variant})` : ''} ×${i.qty}`).join(', '))}</div></div>
+        <div class="grid-2"><div class="field"><label for="s-rn">Nama penerima</label><input class="input" id="s-rn" name="recipientName" maxlength="80" value="${esc(sh.recipientName || o.memberName)}"></div>
+          <div class="field"><label for="s-rp">No. HP penerima</label><input class="input" id="s-rp" name="recipientPhone" maxlength="30" inputmode="tel" value="${esc(sh.recipientPhone || o.contact)}"></div></div>
+        <div class="field"><label for="s-ad">Alamat pengiriman</label><textarea class="textarea" id="s-ad" name="address" maxlength="500" style="min-height:70px">${esc(sh.address || o.memberAddress || '')}</textarea></div>
+        <div class="field"><label for="s-fee">Ongkir (ditagihkan ke member)</label><div class="prefix"><span>${esc(U.curSymbol())}</span><input class="input" id="s-fee" name="fee" inputmode="numeric" value="${o.shippingFee ? o.shippingFee.toLocaleString('id-ID') : ''}" placeholder="0"></div><span class="hint">Mengubah ongkir ikut mengubah total & sisa tagihan order.</span></div>
         <div class="field"><label for="s-st">Status pengiriman</label><select class="select" id="s-st" name="status">${SHIP_STATUSES.map((s) => `<option ${s === (sh.status || 'Belum dikirim') ? 'selected' : ''}>${s}</option>`).join('')}</select>
           <span class="hint">“Dikirim” otomatis mengubah order menjadi Shipped, “Diterima” menjadi Arrived.</span></div>
         <div class="grid-2"><div class="field"><label for="s-c">Kurir</label><select class="select" id="s-c" name="courier"><option value="">Pilih kurir…</option>${[...new Set([...COURIERS, ...(sh.courier && !COURIERS.includes(sh.courier) ? [sh.courier] : [])])].map((c) => `<option ${c === sh.courier ? 'selected' : ''}>${esc(c)}</option>`).join('')}<option value="Lainnya">Lainnya (tanpa lacak otomatis)</option></select></div>
@@ -525,10 +620,11 @@
         <div id="serr"></div></form>`,
       foot: '<button class="btn btn-ghost" data-close>Batal</button><button class="btn btn-primary" id="ssave">Simpan</button>'
     });
+    fmtInput(el.querySelector('#s-fee'));
     el.querySelector('#ssave').onclick = async () => {
       const f = el.querySelector('#sf');
       try {
-        await api(`/api/admin/orders/${encodeURIComponent(o.id)}/shipping`, { method: 'PATCH', body: { status: f.status.value, courier: f.courier.value.trim(), resi: f.resi.value.trim(), eta: f.eta.value, note: f.note.value.trim() } });
+        await api(`/api/admin/orders/${encodeURIComponent(o.id)}/shipping`, { method: 'PATCH', body: { status: f.status.value, courier: f.courier.value.trim(), resi: f.resi.value.trim(), eta: f.eta.value, note: f.note.value.trim(), recipientName: f.recipientName.value.trim(), recipientPhone: f.recipientPhone.value.trim(), address: f.address.value.trim(), fee: money(f.fee.value) } });
         toast('Pengiriman diperbarui', 'ok');
         if (A.page === 'shipping') { closeSheet(true); refresh(); } else orderSheet(o.id);
       } catch (x) { if (x.status === 401) return err(x); el.querySelector('#serr').innerHTML = `<div class="alert alert-bad">${esc(x.message)}</div>`; }
@@ -545,7 +641,7 @@
         <span class="spacer"></span><button class="btn btn-ghost" id="premind">${ico('send', 16)} Pengingat tagihan</button><button class="btn btn-primary" id="pnew">${ico('plus', 16)} Catat pembayaran</button></div>
       <div class="toolbar">
         <input class="input grow" type="search" id="pq" placeholder="Cari Order ID atau nama…" value="${esc(st.q)}" aria-label="Cari">
-        <select class="select" id="ptype" aria-label="Jenis"><option value="">Semua jenis</option>${PAY_TYPES.map((t) => `<option ${st.type === t ? 'selected' : ''}>${t}</option>`).join('')}</select>
+        <select class="select" id="ptype" aria-label="Jenis"><option value="">Semua jenis</option>${[...PAY_TYPES, 'Refund'].map((t) => `<option ${st.type === t ? 'selected' : ''}>${t}</option>`).join('')}</select>
         <input class="input" type="date" id="pfrom" value="${esc(st.from)}" aria-label="Dari tanggal"><input class="input" type="date" id="pto" value="${esc(st.to)}" aria-label="Sampai tanggal">
       </div>
       <div class="sumline" id="psum"></div>
@@ -560,7 +656,7 @@
           ${td('Tanggal', `<div class="cell-main">${fmtDate(p.date)}</div><div class="cell-sub">${p.source === 'member' ? 'dari member' : 'dicatat admin'}</div>`, 'first')}
           ${td('Order', `<div class="cell-main mono">${esc(p.orderId)}</div><div class="cell-sub">${esc(p.memberName)}</div>`)}
           ${td('Jenis', `${esc(p.type)}${p.method ? `<div class="cell-sub">${esc(p.method)}</div>` : ''}`)}
-          ${td('Nominal', `<b>${rp(p.amount)}</b>`, 'num')}
+          ${td('Nominal', p.type === 'Refund' ? `<b style="color:var(--bad)">−${rp(p.amount)}</b><div class="cell-sub">refund</div>` : `<b>${rp(p.amount)}</b>`, 'num')}
           ${td('Bukti', p.proof ? `<a href="#" data-zoom="${esc(p.proof)}"><img class="mini-thumb" src="${esc(p.proof)}" alt="Bukti"></a>` : '<span class="muted small">—</span>')}
           ${td('Status', badge(p.status))}
           ${td('', p.status === 'pending' ? `<div class="row" style="justify-content:flex-end;gap:6px;flex-wrap:nowrap"><button class="btn btn-ok btn-sm" data-confirm="${p.id}">Konfirmasi</button><button class="btn btn-danger btn-sm" data-reject="${p.id}">Tolak</button></div>` : '<span class="small muted">Buka order →</span>', 'right')}
@@ -582,8 +678,16 @@
     load();
   }
 
-  async function paymentEditor(order, payment) {
+  /** Ask before recording more than the bill; resends with allowOverpay when the admin agrees. */
+  async function withOverpay(x, send) {
+    if (!(x && x.fields && x.fields.overpay)) throw x;
+    const ok = await dialog({ title: 'Nominal melebihi tagihan', message: `Nominal ini lebih ${rp(Number(x.fields.overpay))} dari sisa tagihan. Catat sebagai lebih bayar? Kelebihannya bisa di-refund nanti dari detail order.`, ok: 'Ya, catat lebih bayar' });
+    if (!ok) throw Object.assign(new Error('Dibatalkan'), { cancelled: true });
+    return send(true);
+  }
+  async function paymentEditor(order, payment, { refund = false } = {}) {
     const isEdit = !!payment;
+    refund = refund || (isEdit && payment.type === 'Refund');
     let orders = [];
     if (!order) {
       try {
@@ -593,23 +697,23 @@
     }
     const back = () => (order ? orderSheet(order.id) : refresh());
     const el = openSheet({
-      title: isEdit ? 'Edit pembayaran' : 'Catat pembayaran', onClose: back,
+      title: refund ? (isEdit ? 'Edit refund' : 'Catat refund ke member') : isEdit ? 'Edit pembayaran' : 'Catat pembayaran', onClose: back,
       body: `<form id="pyf" novalidate>
         ${order ? `<input type="hidden" name="orderId" value="${esc(order.id)}">` : `<div class="field" data-f="orderId"><label class="req" for="py-o">Order</label>
           ${orders.length ? `<select class="select" id="py-o" name="orderId"><option value="">Pilih order yang belum lunas…</option>${orders.map((o) => `<option value="${esc(o.id)}">${esc(o.id)} · ${esc(o.memberName)} · sisa ${rp(o.remaining)}</option>`).join('')}</select>` : '<div class="alert alert-info" style="margin:0">Semua order aktif sudah lunas. 🎉</div>'}</div>`}
         <div class="box" id="pyInfo" style="margin-bottom:16px"></div>
-        <div class="field"><span class="label">Jenis</span><div class="seg" id="pyType">${PAY_TYPES.map((t) => `<button type="button" data-t="${t}" class="${(isEdit ? payment.type : 'DP') === t ? 'on' : ''}">${t}</button>`).join('')}</div></div>
-        <div class="field" data-f="amount"><label class="req" for="py-a">Nominal</label><div class="prefix"><span>Rp</span><input class="input" id="py-a" name="amount" inputmode="numeric" value="${isEdit ? payment.amount.toLocaleString('id-ID') : ''}" placeholder="0"></div><div class="row" id="pyQuick" style="gap:6px"></div></div>
+        ${refund ? '<div class="alert alert-warn" style="margin-bottom:14px">Refund = uang yang kamu kembalikan ke member (misalnya kelebihan bayar atau order dibatalkan). Nominalnya mengurangi “sudah dibayar” dan tercatat di buku kas.</div>' : `<div class="field"><span class="label">Jenis</span><div class="seg" id="pyType">${PAY_TYPES.map((t) => `<button type="button" data-t="${t}" class="${(isEdit ? payment.type : 'DP') === t ? 'on' : ''}">${t}</button>`).join('')}</div></div>`}
+        <div class="field" data-f="amount"><label class="req" for="py-a">Nominal</label><div class="prefix"><span>${esc(U.curSymbol())}</span><input class="input" id="py-a" name="amount" inputmode="numeric" value="${isEdit ? payment.amount.toLocaleString('id-ID') : ''}" placeholder="0"></div><div class="row" id="pyQuick" style="gap:6px"></div></div>
         <div class="grid-2"><div class="field" data-f="date"><label for="py-d">Tanggal bayar</label><input class="input" id="py-d" type="date" name="date" value="${esc(isEdit ? payment.date : localToday())}"></div>
         <div class="field"><label for="py-m">Metode</label><input class="input" id="py-m" name="method" list="methods" value="${esc(isEdit ? payment.method : '')}" placeholder="BCA, DANA, …"><datalist id="methods"><option value="BCA"><option value="BRI"><option value="Mandiri"><option value="BNI"><option value="DANA"><option value="GoPay"><option value="OVO"><option value="ShopeePay"><option value="Cash"></datalist></div></div>
-        ${!isEdit ? '<div class="field"><span class="label">Status</span><div class="seg" id="pySt"><button type="button" data-s="confirmed" class="on">Terkonfirmasi</button><button type="button" data-s="pending">Perlu dicek</button></div></div>' : ''}
-        <div class="field"><span class="label">Bukti pembayaran ${isEdit ? '' : '(opsional)'}</span>${uploadBox('proof', isEdit && payment.proof ? 'Ganti bukti' : 'Upload bukti', 'JPG, PNG, atau WEBP · maks 5 MB', isEdit ? payment.proof : '')}</div>
+        ${!isEdit && !refund ? '<div class="field"><span class="label">Status</span><div class="seg" id="pySt"><button type="button" data-s="confirmed" class="on">Terkonfirmasi</button><button type="button" data-s="pending">Perlu dicek</button></div></div>' : ''}
+        <div class="field"><span class="label">Bukti pembayaran ${isEdit ? '' : '(opsional)'}</span>${uploadBox('proof', isEdit && payment.proof ? 'Ganti bukti' : 'Upload bukti', 'JPG, PNG, atau WEBP · foto besar otomatis dikecilkan', isEdit ? payment.proof : '')}</div>
         <div class="field"><label for="py-n">Catatan</label><input class="input" id="py-n" name="note" value="${esc(isEdit ? payment.note : '')}"></div>
         <div id="pyerr"></div></form>`,
       foot: `<button class="btn btn-ghost" data-close>Batal</button><button class="btn btn-primary" id="pysave" ${!order && !orders.length ? 'disabled' : ''}>${isEdit ? 'Simpan' : 'Simpan pembayaran'}</button>`
     });
     const f = el.querySelector('#pyf');
-    let type = isEdit ? payment.type : 'DP'; let status = 'confirmed'; let file = null; let cur = order;
+    let type = refund ? 'Refund' : isEdit ? payment.type : 'DP'; let status = 'confirmed'; let file = null; let cur = order;
     const amt = f.amount; fmtInput(amt);
     const info = () => {
       const o = cur || orders.find((x) => x.id === (f.orderId && f.orderId.value));
@@ -618,12 +722,17 @@
       if (!o) { box.hidden = true; quick.innerHTML = ''; return; }
       const remaining = o.remaining + (isEdit && payment.status === 'confirmed' ? payment.amount : 0);
       box.hidden = false;
+      if (refund) {
+        box.innerHTML = `<dl class="kv"><dt>Member</dt><dd>${esc(o.memberName)}</dd><dt>Total order</dt><dd>${rp(o.total)}</dd><dt>Uang diterima</dt><dd>${rp(o.paid)}</dd>${o.overpaid ? `<dt class="total">Lebih bayar</dt><dd class="total">${rp(o.overpaid)}</dd>` : ''}</dl>`;
+        quick.innerHTML = `${o.overpaid ? `<button type="button" class="btn btn-plain btn-sm" data-a="${o.overpaid}">Kelebihan · ${rp(o.overpaid)}</button>` : ''}<button type="button" class="btn btn-plain btn-sm" data-a="${o.paid}">Semua · ${rp(o.paid)}</button>`;
+        return;
+      }
       box.innerHTML = `<dl class="kv"><dt>Member</dt><dd>${esc(o.memberName)}</dd><dt>Total order</dt><dd>${rp(o.total)}</dd><dt>Sudah dibayar</dt><dd>${rp(o.paid)}</dd><dt class="total">Sisa tagihan</dt><dd class="total">${rp(o.remaining)}</dd></dl>`;
       quick.innerHTML = `<button type="button" class="btn btn-plain btn-sm" data-a="${Math.ceil(remaining / 2)}">50% · ${rp(Math.ceil(remaining / 2))}</button><button type="button" class="btn btn-plain btn-sm" data-a="${remaining}">Sisa · ${rp(remaining)}</button>`;
     };
     f.orderId && f.orderId.tagName === 'SELECT' && f.orderId.addEventListener('change', () => { cur = null; info(); });
-    el.querySelector('#pyQuick').addEventListener('click', (e) => { const b = e.target.closest('[data-a]'); if (!b) return; amt.value = Number(b.dataset.a).toLocaleString('id-ID'); if (cur && Number(b.dataset.a) >= cur.remaining) { type = cur.paid > 0 ? 'Pelunasan' : 'Lunas'; el.querySelectorAll('#pyType button').forEach((x) => x.classList.toggle('on', x.dataset.t === type)); } });
-    el.querySelector('#pyType').onclick = (e) => { const b = e.target.closest('[data-t]'); if (!b) return; type = b.dataset.t; el.querySelectorAll('#pyType button').forEach((x) => x.classList.toggle('on', x === b)); };
+    el.querySelector('#pyQuick').addEventListener('click', (e) => { const b = e.target.closest('[data-a]'); if (!b) return; amt.value = Number(b.dataset.a).toLocaleString('id-ID'); if (!refund && cur && Number(b.dataset.a) >= cur.remaining) { type = cur.paid > 0 ? 'Pelunasan' : 'Lunas'; el.querySelectorAll('#pyType button').forEach((x) => x.classList.toggle('on', x.dataset.t === type)); } });
+    el.querySelector('#pyType') && (el.querySelector('#pyType').onclick = (e) => { const b = e.target.closest('[data-t]'); if (!b) return; type = b.dataset.t; el.querySelectorAll('#pyType button').forEach((x) => x.classList.toggle('on', x === b)); });
     el.querySelector('#pySt')?.addEventListener('click', (e) => { const b = e.target.closest('[data-s]'); if (!b) return; status = b.dataset.s; el.querySelectorAll('#pySt button').forEach((x) => x.classList.toggle('on', x === b)); });
     bindUpload(f.querySelector('input[name=proof]'), f.querySelector('.upload .thumb'), { onFile: (x) => { file = x; } });
     info();
@@ -638,12 +747,13 @@
       fd.append('orderId', oid); fd.append('amount', String(money(amt.value))); fd.append('type', type); fd.append('date', f.date.value); fd.append('method', f.method.value.trim()); fd.append('note', f.note.value.trim()); fd.append('status', status);
       if (file) fd.append('proof', file, file.name);
       const btn = el.querySelector('#pysave'); btn.disabled = true;
+      const send = (over) => { if (over) fd.set('allowOverpay', '1'); return isEdit ? api(`/api/admin/payments/${payment.id}`, { method: 'PUT', form: fd }) : api('/api/admin/payments', { method: 'POST', form: fd }); };
       try {
-        const r = isEdit ? await api(`/api/admin/payments/${payment.id}`, { method: 'PUT', form: fd }) : await api('/api/admin/payments', { method: 'POST', form: fd });
-        toast(r.order.paymentStatus === 'Paid' ? 'Pembayaran tersimpan · order sudah lunas' : `Pembayaran tersimpan · sisa ${rp(r.order.remaining)}`, 'ok');
+        const r = await send(false).catch((x) => withOverpay(x, send));
+        toast(refund ? `Refund ${rp(money(amt.value))} tercatat` : r.order.overpaid ? `Pembayaran tersimpan · lebih bayar ${rp(r.order.overpaid)}` : r.order.paymentStatus === 'Paid' ? 'Pembayaran tersimpan · order sudah lunas' : `Pembayaran tersimpan · sisa ${rp(r.order.remaining)}`, 'ok');
         pollNotif(true);
         if (order) orderSheet(order.id); else { closeSheet(true); refresh(); }
-      } catch (x) { if (x.status === 401) return err(x); setErrors(f, x.fields); el.querySelector('#pyerr').innerHTML = `<div class="alert alert-bad">${esc(x.message)}</div>`; btn.disabled = false; }
+      } catch (x) { if (x.cancelled) { btn.disabled = false; return; } if (x.status === 401) return err(x); setErrors(f, x.fields); el.querySelector('#pyerr').innerHTML = `<div class="alert alert-bad">${esc(x.message)}</div>`; btn.disabled = false; }
     };
   }
 
@@ -733,25 +843,30 @@
   /* ============================================================ */
   async function pageProducts(c) {
     await loadProducts();
-    const st = A.st.prod || (A.st.prod = { q: '', status: '' });
+    const st = A.st.prod || (A.st.prod = { q: '', status: '', cat: '', batch: '' });
+    const cats = [...new Set(A.products.map((x) => x.category).filter(Boolean))].sort();
+    const batches = [...new Set(A.products.map((x) => x.batch).filter(Boolean))].sort();
     c.innerHTML = `<div class="fade-in"><div class="toolbar">
       <input class="input grow" type="search" id="prq" placeholder="Cari produk…" value="${esc(st.q)}" aria-label="Cari produk">
       <div class="seg" id="prs">${[['', 'Semua'], ['open', 'Open'], ['closed', 'Closed'], ['soldout', 'Sold out']].map(([v, l]) => `<button data-v="${v}" class="${st.status === v ? 'on' : ''}">${l}</button>`).join('')}</div>
-      <span class="spacer"></span><button class="btn btn-primary" id="prnew">${ico('plus', 16)} Tambah produk</button></div><div id="prlist"></div></div>`;
+      ${cats.length ? `<select class="select" id="prcat" aria-label="Kategori"><option value="">Semua kategori</option>${cats.map((x) => `<option ${st.cat === x ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>` : ''}
+      ${batches.length ? `<select class="select" id="prbt" aria-label="Nama GO"><option value="">Semua GO / batch</option>${batches.map((x) => `<option ${st.batch === x ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>` : ''}
+      <span class="spacer"></span><button class="btn btn-ghost" id="prwait">${ico('users', 16)} Waiting list</button><button class="btn btn-primary" id="prnew">${ico('plus', 16)} Tambah produk</button></div><div id="prlist"></div></div>`;
     const draw = () => {
       const q = st.q.toLowerCase();
-      const rows = A.products.filter((p) => (!q || p.name.toLowerCase().includes(q)) && (!st.status || p.status === st.status));
+      const rows = A.products.filter((p) => (!q || p.name.toLowerCase().includes(q) || (p.category || '').toLowerCase().includes(q) || (p.batch || '').toLowerCase().includes(q)) && (!st.status || p.status === st.status) && (!st.cat || p.category === st.cat) && (!st.batch || p.batch === st.batch));
       const box = document.getElementById('prlist');
       if (!A.products.length) { box.innerHTML = `<div class="card">${empty('Belum ada produk', 'Tambahkan produk pertama untuk membuka group order.', '<button class="btn btn-primary btn-sm" data-new>Tambah produk</button>')}</div>`; box.querySelector('[data-new]').onclick = () => productEditor(null); return; }
       box.innerHTML = rows.length ? `<div class="pcards">${rows.map((p) => {
         const prices = [p.price, ...p.variants.map((v) => (v.price != null ? v.price : p.price))];
         const pr = Math.min(...prices) === Math.max(...prices) ? rp(p.price) : `${rp(Math.min(...prices))} – ${rp(Math.max(...prices))}`;
         return `<article class="card pcard"><div class="img">${p.image ? `<img src="${esc(p.image)}" alt="">` : `<div class="ph-img" style="display:grid;place-items:center;height:100%;color:var(--line-strong)">${ico('box', 40)}</div>`}${badge(p.status)}</div>
-        <div class="body"><h3>${esc(p.name)}</h3>
+        <div class="body">${p.category || p.batch ? `<div class="row" style="gap:6px">${p.batch ? `<span class="badge b-accent">${esc(p.batch)}</span>` : ''}${p.category ? `<span class="badge b-gray">${esc(p.category)}</span>` : ''}</div>` : ''}<h3>${esc(p.name)}</h3>
           <div class="row" style="gap:6px 14px"><b>${pr}</b><span class="small muted">Modal ${rp(p.costPrice)}</span></div>
           ${p.variants.length ? `<div class="small muted">${p.variants.length} variasi: ${esc(p.variants.map((v) => v.name).join(', '))}</div>` : ''}
-          <div><div class="row small" style="justify-content:space-between"><span>${p.sold} terjual</span><span class="muted">${p.quota != null ? `kuota ${p.quota}` : 'tanpa kuota'}</span></div>${p.quota ? `<div class="progress"><i style="width:${Math.min(100, (p.sold / p.quota) * 100)}%"></i></div>` : ''}</div>
-          <div class="small muted">${p.deadline ? `Deadline ${fmtDate(p.deadline)}` : 'Tanpa deadline'}${p.eta ? ` · ETA ${esc(p.eta)}` : ''}${p.statusReason ? ` · ${esc(p.statusReason)}` : ''}</div>
+          <div><div class="row small" style="justify-content:space-between"><span>${p.sold} terjual · ${p.participants} peserta</span><span class="muted">${p.quota != null ? `sisa ${p.remaining} dari ${p.quota}` : 'tanpa kuota'}</span></div>${p.quota ? `<div class="progress"><i style="width:${Math.min(100, (p.sold / p.quota) * 100)}%"></i></div>` : ''}</div>
+          ${p.minQty != null || p.maxQty != null || p.payDeadline ? `<div class="small muted">${[p.minQty != null ? `min ${p.minQty}` : '', p.maxQty != null ? `maks ${p.maxQty}/orang` : '', p.payDeadline ? `bayar s/d ${fmtDate(p.payDeadline)}` : ''].filter(Boolean).join(' · ')}</div>` : ''}
+          <div class="small muted">${p.deadline ? `Deadline ${fmtDate(p.deadline)}` : 'Tanpa deadline'}${p.eta ? ` · ETA ${esc(p.eta)}` : ''}${p.poDays != null ? ` · PO ${p.poDays} hari` : ''}${p.weight ? ` · ${U.fmtWeight(p.weight)}` : ''}${p.statusReason ? ` · ${esc(p.statusReason)}` : ''}</div>
           <div class="acts"><select class="select" data-st="${esc(p.id)}" aria-label="Status">${['open', 'closed', 'soldout'].map((s) => `<option value="${s}" ${p.manualStatus === s ? 'selected' : ''}>${U.LABEL[s]}</option>`).join('')}</select>
             <button class="btn btn-ghost btn-sm" data-edit="${esc(p.id)}">${ico('edit', 15)} Edit</button><button class="btn btn-plain btn-icon" data-del="${esc(p.id)}" aria-label="Hapus">${ico('trash', 16)}</button></div>
         </div></article>`; }).join('')}</div>` : `<div class="card">${empty('Tidak ada produk yang cocok', 'Coba ubah kata kunci atau filter status.')}</div>`;
@@ -759,6 +874,9 @@
     document.getElementById('prq').addEventListener('input', (e) => { st.q = e.target.value.trim(); draw(); });
     document.getElementById('prs').onclick = (e) => { const b = e.target.closest('[data-v]'); if (!b) return; st.status = b.dataset.v; document.querySelectorAll('#prs button').forEach((x) => x.classList.toggle('on', x === b)); draw(); };
     document.getElementById('prnew').onclick = () => productEditor(null);
+    document.getElementById('prwait').onclick = () => go('waitlist');
+    document.getElementById('prcat')?.addEventListener('change', (e) => { st.cat = e.target.value; draw(); });
+    document.getElementById('prbt')?.addEventListener('change', (e) => { st.batch = e.target.value; draw(); });
     const list = document.getElementById('prlist');
     list.addEventListener('change', async (e) => {
       const s = e.target.closest('[data-st]'); if (!s) return;
@@ -781,20 +899,35 @@
     const el = openSheet({
       title: isEdit ? 'Edit produk' : 'Tambah produk', onClose: refresh,
       body: `<form id="pef" novalidate>
-        <div class="field"><span class="label">Foto produk</span>${uploadBox('image', isEdit && p.image ? 'Ganti foto' : 'Upload foto', 'JPG, PNG, atau WEBP · maks 5 MB · rasio persegi paling bagus', isEdit ? p.image : '')}
+        <div class="field"><span class="label">Foto produk</span>${uploadBox('image', isEdit && p.image ? 'Ganti foto' : 'Upload foto', 'JPG, PNG, atau WEBP · foto besar otomatis dikecilkan · rasio persegi paling bagus', isEdit ? p.image : '')}
           ${isEdit && p.image ? '<label class="check small"><input type="checkbox" name="removeImage" value="1"> Hapus foto</label>' : ''}</div>
         <div class="field" data-f="name"><label class="req" for="pe-n">Nama produk</label><input class="input" id="pe-n" name="name" maxlength="120" value="${esc(isEdit ? p.name : '')}"></div>
         <div class="grid-2">
-          <div class="field" data-f="price"><label class="req" for="pe-p">Harga jual</label><div class="prefix"><span>Rp</span><input class="input" id="pe-p" name="price" inputmode="numeric" value="${isEdit ? p.price.toLocaleString('id-ID') : ''}"></div></div>
-          <div class="field"><label for="pe-c">Modal per item</label><div class="prefix"><span>Rp</span><input class="input" id="pe-c" name="costPrice" inputmode="numeric" value="${isEdit && p.costPrice ? p.costPrice.toLocaleString('id-ID') : ''}" placeholder="0"></div><span class="hint">Dipakai menghitung modal & profit otomatis. Tidak tampil ke member.</span></div>
+          <div class="field"><label for="pe-cat">Kategori</label><input class="input" id="pe-cat" name="category" maxlength="60" list="dl-cat" value="${esc(isEdit ? p.category : '')}" placeholder="Contoh: Album, Merch, Photocard"></div>
+          <div class="field"><label for="pe-bt">Nama GO / batch</label><input class="input" id="pe-bt" name="batch" maxlength="80" list="dl-batch" value="${esc(isEdit ? p.batch : '')}" placeholder="Contoh: GO Batch 2 Desember"></div>
         </div>
-        <div class="field"><span class="label">Variasi / pilihan item</span><div id="vrows"></div><button type="button" class="btn btn-soft btn-sm" id="vadd">${ico('plus', 15)} Tambah variasi</button><span class="hint">Contoh: Ver A, Ver B, Size M. Kosongkan harga variasi jika sama dengan harga jual.</span></div>
+        <datalist id="dl-cat">${[...new Set(A.products.map((x) => x.category).filter(Boolean))].map((x) => `<option value="${esc(x)}">`).join('')}</datalist>
+        <datalist id="dl-batch">${[...new Set(A.products.map((x) => x.batch).filter(Boolean))].map((x) => `<option value="${esc(x)}">`).join('')}</datalist>
+        <div class="grid-2">
+          <div class="field" data-f="price"><label class="req" for="pe-p">Harga jual</label><div class="prefix"><span>${esc(U.curSymbol())}</span><input class="input" id="pe-p" name="price" inputmode="numeric" value="${isEdit ? p.price.toLocaleString('id-ID') : ''}"></div></div>
+          <div class="field"><label for="pe-c">Modal per item</label><div class="prefix"><span>${esc(U.curSymbol())}</span><input class="input" id="pe-c" name="costPrice" inputmode="numeric" value="${isEdit && p.costPrice ? p.costPrice.toLocaleString('id-ID') : ''}" placeholder="0"></div><span class="hint">Dipakai menghitung modal & profit otomatis. Tidak tampil ke member.</span></div>
+        </div>
+        <div class="field"><span class="label">Variasi / pilihan item</span><div id="vrows"></div><button type="button" class="btn btn-soft btn-sm" id="vadd">${ico('plus', 15)} Tambah variasi</button><span class="hint">Contoh: Ver A, Ver B, Size M. Kosongkan harga/berat variasi jika sama dengan produk. "Nama variasi di Shopee" dipakai untuk mengisi otomatis keterangan checkout.</span></div>
         <div class="grid-3">
           <div class="field"><label for="pe-q">Kuota / stok</label><input class="input" id="pe-q" name="quota" type="number" min="0" value="${isEdit && p.quota != null ? p.quota : ''}" placeholder="Tanpa batas"></div>
           <div class="field"><label for="pe-d">Deadline order</label><input class="input" id="pe-d" name="deadline" type="date" value="${esc(isEdit ? p.deadline || '' : '')}"></div>
           <div class="field"><label for="pe-s">Status</label><select class="select" id="pe-s" name="status">${['open', 'closed', 'soldout'].map((s) => `<option value="${s}" ${(isEdit ? p.manualStatus : 'open') === s ? 'selected' : ''}>${U.LABEL[s]}</option>`).join('')}</select></div>
         </div>
-        <p class="hint" style="margin-top:-8px">Produk Open otomatis tampil Closed setelah deadline lewat, dan Sold out saat kuota habis.</p>
+        <p class="hint" style="margin-top:-8px">Produk Open otomatis tampil Closed setelah deadline lewat, dan Sold out saat kuota habis (member bisa masuk waiting list).</p>
+        <div class="grid-3">
+          <div class="field" data-f="minQty"><label for="pe-min">Minimum order</label><div class="suffix"><input class="input" id="pe-min" name="minQty" type="number" min="1" value="${isEdit && p.minQty != null ? p.minQty : ''}" placeholder="—"><span>pcs</span></div></div>
+          <div class="field" data-f="maxQty"><label for="pe-max">Maksimum per orang</label><div class="suffix"><input class="input" id="pe-max" name="maxQty" type="number" min="1" value="${isEdit && p.maxQty != null ? p.maxQty : ''}" placeholder="—"><span>pcs</span></div></div>
+          <div class="field" data-f="payDeadline"><label for="pe-pd">Deadline pembayaran</label><input class="input" id="pe-pd" name="payDeadline" type="date" value="${esc(isEdit ? p.payDeadline || '' : '')}"></div>
+        </div>
+        <div class="grid-2">
+          <div class="field" data-f="poDays"><label for="pe-po">Lama PO</label><div class="suffix"><input class="input" id="pe-po" name="poDays" type="number" min="0" max="365" value="${isEdit && p.poDays != null ? p.poDays : ''}" placeholder="Contoh: 21"><span>hari</span></div></div>
+          <div class="field" data-f="weight"><label for="pe-w">Berat per item</label><div class="suffix"><input class="input" id="pe-w" name="weight" inputmode="numeric" value="${isEdit && p.weight != null ? p.weight : ''}" placeholder="Contoh: 350"><span>gram</span></div></div>
+        </div>
         <div class="field"><label for="pe-eta">Estimasi tiba</label><input class="input" id="pe-eta" name="eta" maxlength="80" value="${esc(isEdit ? p.eta : '')}" placeholder="Contoh: Akhir Februari 2027"></div>
         <div class="field"><label for="pe-desc">Deskripsi</label><textarea class="textarea" id="pe-desc" name="description">${esc(isEdit ? p.description : '')}</textarea></div>
         <div class="field"><label for="pe-notes">Catatan produk</label><textarea class="textarea" id="pe-notes" name="notes" style="min-height:70px" placeholder="Info penting untuk member">${esc(isEdit ? p.notes : '')}</textarea></div>
@@ -806,12 +939,18 @@
     fmtInput(f.price); fmtInput(f.costPrice);
     const vrows = el.querySelector('#vrows');
     const drawV = () => {
-      vrows.innerHTML = variants.map((v, i) => `<div class="var-row" data-i="${i}"><input class="input" data-k="name" placeholder="Nama variasi" value="${esc(v.name)}" aria-label="Nama variasi"><div class="prefix"><span>Rp</span><input class="input" data-k="price" inputmode="numeric" placeholder="Harga sama" value="${v.price != null ? Number(v.price).toLocaleString('id-ID') : ''}" aria-label="Harga variasi"></div><button type="button" class="icon-x" data-rm aria-label="Hapus variasi">${icons.x}</button></div>`).join('');
+      vrows.innerHTML = variants.map((v, i) => `<div class="var-row" data-i="${i}"><input class="input" data-k="name" placeholder="Nama variasi" value="${esc(v.name)}" aria-label="Nama variasi"><div class="prefix"><span>${esc(U.curSymbol())}</span><input class="input" data-k="price" inputmode="numeric" placeholder="Harga sama" value="${v.price != null ? Number(v.price).toLocaleString('id-ID') : ''}" aria-label="Harga variasi"></div><button type="button" class="icon-x" data-rm aria-label="Hapus variasi">${icons.x}</button>
+        <div class="var-extra"><div class="suffix"><input class="input" data-k="weight" inputmode="numeric" placeholder="Berat sama" value="${v.weight != null ? v.weight : ''}" aria-label="Berat variasi (gram)"><span>g</span></div><input class="input" data-k="shopeeVariant" placeholder="Nama variasi di Shopee (opsional)" value="${esc(v.shopeeVariant || '')}" aria-label="Nama variasi di Shopee"></div></div>`).join('');
       vrows.querySelectorAll('[data-k=price]').forEach(fmtInput);
     };
-    vrows.addEventListener('input', (e) => { const r = e.target.closest('[data-i]'); if (!r) return; const v = variants[r.dataset.i]; if (e.target.dataset.k === 'name') v.name = e.target.value; else v.price = e.target.value.trim() === '' ? null : money(e.target.value); });
+    vrows.addEventListener('input', (e) => {
+      const r = e.target.closest('[data-i]'); if (!r) return; const v = variants[r.dataset.i]; const k = e.target.dataset.k;
+      if (k === 'name' || k === 'shopeeVariant') v[k] = e.target.value;
+      else if (k === 'weight') v.weight = e.target.value.trim() === '' ? null : Number(e.target.value.replace(/\D/g, '')) || 0;
+      else v.price = e.target.value.trim() === '' ? null : money(e.target.value);
+    });
     vrows.addEventListener('click', (e) => { if (e.target.closest('[data-rm]')) { variants.splice(Number(e.target.closest('[data-i]').dataset.i), 1); drawV(); } });
-    el.querySelector('#vadd').onclick = () => { variants.push({ name: '', price: null }); drawV(); vrows.lastElementChild.querySelector('input').focus(); };
+    el.querySelector('#vadd').onclick = () => { variants.push({ name: '', price: null, weight: null, shopeeVariant: '' }); drawV(); vrows.lastElementChild.querySelector('input').focus(); };
     let file = null;
     bindUpload(f.querySelector('input[name=image]'), f.querySelector('.upload .thumb'), { onFile: (x) => { file = x; } });
     drawV();
@@ -821,7 +960,7 @@
       if (!money(f.price.value) && f.price.value.trim() !== '0') fe.price = 'Isi harga jual';
       if (Object.keys(fe).length) { setErrors(f, fe); return; }
       const fd = new FormData();
-      ['name', 'quota', 'deadline', 'status', 'eta', 'description', 'notes', 'sortOrder'].forEach((k) => fd.append(k, f[k].value));
+      ['name', 'quota', 'deadline', 'status', 'eta', 'description', 'notes', 'sortOrder', 'poDays', 'weight', 'category', 'batch', 'minQty', 'maxQty', 'payDeadline'].forEach((k) => fd.append(k, f[k].value.trim()));
       fd.append('price', String(money(f.price.value))); fd.append('costPrice', String(money(f.costPrice.value)));
       fd.append('variants', JSON.stringify(variants.filter((v) => v.name.trim())));
       if (f.removeImage && f.removeImage.checked) fd.append('removeImage', '1');
@@ -871,7 +1010,7 @@
   /* ============================================================ */
   /* Finance / recap                                               */
   /* ============================================================ */
-  const FIN_TABS = [['bulanan', 'Ringkasan bulanan'], ['order', 'Semua order'], ['produk', 'Per produk'], ['member', 'Per member'], ['bayar', 'Pembayaran'], ['lunas', 'Lunas & belum'], ['keluar', 'Pengeluaran']];
+  const FIN_TABS = [['bulanan', 'Ringkasan bulanan'], ['list', 'List order (member × variasi)'], ['harian', 'Harian'], ['mingguan', 'Mingguan'], ['kas', 'Buku kas'], ['order', 'Semua order'], ['produk', 'Per produk'], ['variasi', 'Per variasi (pesan supplier)'], ['member', 'Per member'], ['bayar', 'Pembayaran'], ['lunas', 'Lunas & belum'], ['shopee', 'CO Shopee'], ['kirim', 'Pengiriman & berat'], ['status', 'Status order'], ['voucher', 'Voucher'], ['ongkir', 'Ongkir'], ['keluar', 'Pengeluaran']];
   async function pageFinance(c) {
     await loadProducts();
     const st = A.st.fin || (A.st.fin = { mode: 'all', month: localToday().slice(0, 7), from: '', to: '', productId: '', tab: 'bulanan' });
@@ -882,7 +1021,7 @@
         <input class="input" type="date" id="ffrom" value="${esc(st.from)}" ${st.mode !== 'range' ? 'hidden' : ''} aria-label="Dari"><input class="input" type="date" id="fto" value="${esc(st.to)}" ${st.mode !== 'range' ? 'hidden' : ''} aria-label="Sampai">
         <select class="select" id="fprod" aria-label="Produk">${productOptions(st.productId)}</select>
         <span class="spacer"></span>
-        <button class="btn btn-ghost btn-sm" id="fcsv">${ico('download', 15)} CSV</button><button class="btn btn-primary btn-sm" id="fxlsx">${ico('download', 15)} Export Excel</button>
+        <button class="btn btn-ghost btn-sm" id="fprint">${ico('printer', 15)} Print</button><button class="btn btn-ghost btn-sm" id="fcsv">${ico('download', 15)} CSV</button><button class="btn btn-primary btn-sm" id="fxlsx">${ico('download', 15)} Export Excel</button>
       </div></div>
       <div id="fbody">${loader()}</div></div>`;
     let data = null;
@@ -905,6 +1044,23 @@
     document.getElementById('fto').onchange = (e) => { st.to = e.target.value; load(); };
     document.getElementById('fprod').onchange = (e) => { st.productId = e.target.value; load(); };
     document.getElementById('fcsv').onclick = () => { if (!data) return; const t = finTable(st.tab, data); const csv = '\uFEFF' + toCSV(t.cols, t.rows); download(`rekap-${st.tab}-${localToday()}.csv`, new Blob([csv], { type: 'text/csv;charset=utf-8' }), csv); };
+    document.getElementById('fprint').onclick = () => {
+      if (!data) return;
+      document.querySelector('.print-report')?.remove();
+      const t = finTable(st.tab, data); const s = data.summary;
+      const tabName = FIN_TABS.find(([k]) => k === st.tab)[1];
+      const cell = (c, r) => { const v = typeof c.get === 'function' ? c.get(r) : r[c.key]; return c.money ? rp(v) : esc(v ?? ''); };
+      const w = document.createElement('div'); w.className = 'print-report';
+      w.innerHTML = `<h1>${esc(A.settings.goName)} — Laporan ${esc(tabName)}</h1><p>Periode: ${esc(document.getElementById('fper')?.textContent || 'Semua waktu')} · dicetak ${new Date().toLocaleString('id-ID')}</p>
+        <table class="pr-sum"><tr><td>Total transaksi</td><td>${rp(s.transaksi)}</td><td>Pemasukan</td><td>${rp(s.pemasukan)}</td></tr><tr><td>Total pengeluaran</td><td>${rp(s.totalPengeluaran)}</td><td>Profit bersih</td><td>${rp(s.profitBersih)}</td></tr><tr><td>Belum lunas</td><td>${rp(s.belumLunas)}</td><td>Refund</td><td>${rp(s.refund || 0)}</td></tr></table>
+        <table class="pr-tbl"><thead><tr>${t.cols.map((c) => `<th>${esc(c.label)}</th>`).join('')}</tr></thead><tbody>${t.rows.map((r) => `<tr>${t.cols.map((c) => `<td>${cell(c, r)}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+      document.body.appendChild(w); document.body.classList.add('printing');
+      const done = () => { document.body.classList.remove('printing'); w.remove(); window.removeEventListener('afterprint', done); };
+      window.addEventListener('afterprint', done);
+      if (window.GO_PREVIEW) toast('Mode preview: pakai menu Print/Share di browser untuk menyimpan PDF', 'ok');
+      setTimeout(() => window.print(), 50);
+      setTimeout(done, 60000);
+    };
     document.getElementById('fxlsx').onclick = () => {
       if (!data) return;
       const s = data.summary;
@@ -912,8 +1068,14 @@
         ['Periode', periodLabel()], ['Jumlah order aktif', s.orders], ['Order dibatalkan', s.cancelled], ['Jumlah item', s.items], ['Jumlah member', s.members],
         ['Total transaksi', s.transaksi], ['Diskon voucher (sudah dipotong)', s.diskon || 0], ['Pemasukan (terkonfirmasi)', s.pemasukan], ['Belum lunas', s.belumLunas],
         ['Modal produk', s.modal], ['Ongkir internasional', s.ongkirInternasional], ['Ongkir domestik', s.ongkirDomestik], ['Biaya tambahan', s.biayaTambahan], ['Pengeluaran lainnya', s.lainnya],
-        ['Total pengeluaran', s.totalPengeluaran], ['Profit bersih', s.profitBersih], ['Estimasi profit jika semua lunas', s.estimasiProfit]] }];
-      FIN_TABS.forEach(([k, l]) => { const t = finTable(k, data); sheets.push({ name: l, cols: t.cols.map((c2) => ({ label: c2.label, money: c2.money })), rows: t.rows.map((r) => t.cols.map((c2) => (typeof c2.get === 'function' ? c2.get(r) : r[c2.key]))) }); });
+        ['Total pengeluaran', s.totalPengeluaran], ['Profit bersih', s.profitBersih], ['Estimasi profit jika semua lunas', s.estimasiProfit],
+        ['Total berat (gram)', s.totalWeight || 0], ['Ongkir dibayar member', s.ongkirMember || 0], ['Ongkir domestik (pengeluaran)', s.ongkirKeluar || 0], ['Total diskon voucher', s.diskonVoucher || 0], ['Sudah CO Shopee', s.shopeeDone || 0], ['Link Shopee terkirim, belum CO', s.shopeeSent || 0], ['Perlu kirim link Shopee', s.shopeeWaiting || 0], ['Order sudah dikirim', s.shipped || 0]] }];
+      FIN_TABS.forEach(([k, l]) => {
+        const t = finTable(k, data);
+        const rows = t.rows.map((r) => t.cols.map((c2) => (typeof c2.get === 'function' ? c2.get(r) : r[c2.key])));
+        if (rows.length && t.cols.some((c2) => c2.money || c2.total)) rows.push(t.cols.map((c2, i) => (i === 0 ? 'TOTAL' : (c2.money || c2.total) && !c2.noTotal ? rows.reduce((a, r) => a + (Number(r[i]) || 0), 0) : '')));
+        sheets.push({ name: l, cols: t.cols.map((c2) => ({ label: c2.label, money: c2.money })), rows });
+      });
       const bytes = window.XLSX_LITE.build(sheets);
       const t = finTable(st.tab, data);
       download(`rekap-go-${localToday()}.xlsx`, new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), '\uFEFF' + toCSV(t.cols, t.rows));
@@ -925,9 +1087,25 @@
     const M = true;
     switch (tab) {
       case 'bulanan': return { cols: [{ label: 'Bulan', get: (r) => fmtMonth(r.month) }, { label: 'Order', key: 'orders' }, { label: 'Transaksi', key: 'transaksi', money: M }, { label: 'Pemasukan', key: 'pemasukan', money: M }, { label: 'Modal', key: 'modal', money: M }, { label: 'Pengeluaran lain', key: 'pengeluaran', money: M }, { label: 'Profit bersih', key: 'profit', money: M }], rows: d.monthly };
-      case 'order': return { cols: [{ label: 'Order ID', key: 'id' }, { label: 'Tanggal', key: 'date' }, { label: 'Member', key: 'memberName' }, { label: 'Username', key: 'username' }, { label: 'Produk', key: 'items' }, { label: 'Total', key: 'total', money: M }, { label: 'Dibayar', key: 'paid', money: M }, { label: 'Sisa', key: 'remaining', money: M }, { label: 'Pembayaran', get: (r) => U.LABEL[r.paymentStatus] || r.paymentStatus }, { label: 'Status', key: 'status' }], rows: d.orders };
-      case 'produk': return { cols: [{ label: 'Produk', key: 'name' }, { label: 'Qty', key: 'qty' }, { label: 'Order', key: 'orders' }, { label: 'Variasi', get: (r) => r.variants.map((v) => `${v.name}: ${v.qty}`).join(', ') }, { label: 'Penjualan', key: 'value', money: M }, { label: 'Modal', key: 'cost', money: M }, { label: 'Biaya terkait', key: 'expenses', money: M }, { label: 'Profit', key: 'profit', money: M }], rows: d.byProduct };
-      case 'member': return { cols: [{ label: 'Member', key: 'name' }, { label: 'Username', key: 'username' }, { label: 'Order', key: 'orders' }, { label: 'Item', key: 'qty' }, { label: 'Transaksi', key: 'value', money: M }, { label: 'Dibayar', key: 'paid', money: M }, { label: 'Sisa', key: 'remaining', money: M }], rows: d.byMember };
+      case 'order': return { cols: [{ label: 'Order ID', key: 'id' }, { label: 'Tanggal', key: 'date' }, { label: 'Member', key: 'memberName' }, { label: 'Username', key: 'username' }, { label: 'WhatsApp', key: 'contact' }, { label: 'Produk', key: 'items' }, { label: 'Voucher', key: 'voucher' }, { label: 'Diskon', key: 'discount', money: M }, { label: 'Total', key: 'total', money: M }, { label: 'Dibayar', key: 'paid', money: M }, { label: 'Sisa', key: 'remaining', money: M }, { label: 'Pembayaran', get: (r) => U.LABEL[r.paymentStatus] }, { label: 'Status', key: 'status' }, { label: 'Berat (g)', key: 'weight' }, { label: 'CO Shopee', key: 'shopee' }, { label: 'Pengiriman', key: 'shippingStatus' }, { label: 'Resi', key: 'resi' }], rows: d.orders };
+      case 'produk': return { cols: [{ label: 'Produk', key: 'name' }, { label: 'Lama PO', get: (r) => (r.poDays != null ? `${r.poDays} hari` : '') }, { label: 'Qty', key: 'qty' }, { label: 'Order', key: 'orders' }, { label: 'Variasi', get: (r) => r.variants.map((v) => `${v.name}: ${v.qty}`).join(', ') }, { label: 'Berat (g)', key: 'weight' }, { label: 'Penjualan', key: 'value', money: M }, { label: 'Modal', key: 'cost', money: M }, { label: 'Biaya lain', key: 'expenses', money: M }, { label: 'Profit', key: 'profit', money: M }], rows: d.byProduct };
+      case 'list': {
+        const mx = d.matrix || { cols: [], rows: [], totals: {} };
+        const cols = [{ label: 'Member', key: 'memberName' }, { label: 'Username', key: 'username' }, { label: 'WhatsApp', key: 'contact' },
+          ...mx.cols.map((c) => ({ label: c.variant === '—' ? c.product : `${c.product} · ${c.variant}`, get: (r) => r.cells[c.key] || '', total: true })),
+          { label: 'Total item', key: 'qty', total: true }, { label: 'Berat (g)', key: 'weight', total: true }, { label: 'Total belanja', key: 'total', money: M }, { label: 'Dibayar', key: 'paid', money: M }, { label: 'Sisa', key: 'remaining', money: M }, { label: 'Status bayar', key: 'payLabel' }, { label: 'Order ID', key: 'orderIds' }];
+        return { cols, rows: mx.rows };
+      }
+      case 'harian': return { cols: [{ label: 'Tanggal', get: (r) => fmtDate(r.date) }, { label: 'Order masuk', key: 'orders', total: true }, { label: 'Item', key: 'qty', total: true }, { label: 'Nilai order', key: 'transaksi', money: M }, { label: 'Uang masuk', key: 'masuk', money: M }, { label: 'Pengeluaran', key: 'keluar', money: M }, { label: 'Bersih', key: 'bersih', money: M }], rows: d.daily || [] };
+      case 'mingguan': return { cols: [{ label: 'Minggu', get: (r) => `${fmtDate(r.week)} – ${fmtDate(r.until)}` }, { label: 'Order masuk', key: 'orders', total: true }, { label: 'Item', key: 'qty', total: true }, { label: 'Nilai order', key: 'transaksi', money: M }, { label: 'Uang masuk', key: 'masuk', money: M }, { label: 'Pengeluaran', key: 'keluar', money: M }, { label: 'Bersih', key: 'bersih', money: M }], rows: d.weekly || [] };
+      case 'kas': return { cols: [{ label: 'Tanggal', get: (r) => fmtDate(r.date) }, { label: 'Jenis', key: 'kind' }, { label: 'Order / barang', key: 'ref' }, { label: 'Nama', key: 'who' }, { label: 'Keterangan', key: 'note' }, { label: 'Masuk', key: 'masuk', money: M }, { label: 'Keluar', key: 'keluar', money: M }, { label: 'Saldo', key: 'saldo', money: M, noTotal: true }], rows: d.ledger || [] };
+      case 'voucher': return { cols: [{ label: 'Kode voucher', key: 'code' }, { label: 'Dipakai', key: 'uses', total: true }, { label: 'Member', key: 'members' }, { label: 'Total diskon', key: 'discount', money: M }, { label: 'Nilai order', key: 'transaksi', money: M }], rows: d.vouchersUsed || [] };
+      case 'ongkir': return { cols: [{ label: 'Order ID', key: 'id' }, { label: 'Member', key: 'memberName' }, { label: 'WhatsApp', key: 'contact' }, { label: 'Berat (g)', key: 'weight', total: true }, { label: 'Ongkir dari member', key: 'ongkir', money: M }, { label: 'Kurir', key: 'courier' }, { label: 'Resi', key: 'resi' }, { label: 'Pengiriman', key: 'shippingStatus' }, { label: 'Pembayaran', get: (r) => U.LABEL[r.paymentStatus] }], rows: d.ongkir || [] };
+      case 'variasi': return { cols: [{ label: 'Produk', key: 'product' }, { label: 'Variasi', key: 'variant' }, { label: 'Qty dipesan', key: 'qty' }, { label: 'Order', key: 'orders' }, { label: 'Member', key: 'members' }, { label: 'Berat (g)', key: 'weight' }, { label: 'Nilai', key: 'value', money: M }], rows: d.byVariant || [] };
+      case 'shopee': return { cols: [{ label: 'Order ID', key: 'id' }, { label: 'Member', key: 'memberName' }, { label: 'Username', key: 'username' }, { label: 'WhatsApp', key: 'contact' }, { label: 'Produk', key: 'items' }, { label: 'Pembayaran', get: (r) => U.LABEL[r.paymentStatus] }, { label: 'Status CO', key: 'state' }, { label: 'Link Shopee', key: 'link' }, { label: 'Keterangan', key: 'note' }, { label: 'Link dikirim', key: 'sentAt' }, { label: 'No. pesanan Shopee', key: 'orderNo' }, { label: 'Tanggal CO', key: 'doneAt' }], rows: d.shopee || [] };
+      case 'kirim': return { cols: [{ label: 'Order ID', key: 'id' }, { label: 'Member', key: 'memberName' }, { label: 'WhatsApp', key: 'contact' }, { label: 'Alamat', key: 'address' }, { label: 'Produk', key: 'items' }, { label: 'Berat (g)', key: 'weight' }, { label: 'Pembayaran', get: (r) => U.LABEL[r.paymentStatus] }, { label: 'Status order', key: 'status' }, { label: 'Pengiriman', key: 'shippingStatus' }, { label: 'Kurir', key: 'courier' }, { label: 'Resi', key: 'resi' }], rows: d.shipping || [] };
+      case 'status': return { cols: [{ label: 'Status order', key: 'k' }, { label: 'Keterangan', key: 'info' }, { label: 'Jumlah order', key: 'n' }], rows: Object.entries(d.statusCount).map(([k, n]) => ({ k, n, info: STATUS_INFO[k] || '' })) };
+      case 'member': return { cols: [{ label: 'Member', key: 'name' }, { label: 'Username', key: 'username' }, { label: 'WhatsApp', key: 'contact' }, { label: 'Order', key: 'orders' }, { label: 'Item', key: 'qty' }, { label: 'Berat (g)', key: 'weight' }, { label: 'CO Shopee', key: 'shopee' }, { label: 'Transaksi', key: 'value', money: M }, { label: 'Dibayar', key: 'paid', money: M }, { label: 'Sisa', key: 'remaining', money: M }], rows: d.byMember };
       case 'bayar': return { cols: [{ label: 'Tanggal', key: 'date' }, { label: 'Order ID', key: 'orderId' }, { label: 'Member', key: 'memberName' }, { label: 'Jenis', key: 'type' }, { label: 'Metode', key: 'method' }, { label: 'Nominal', key: 'amount', money: M }, { label: 'Status', get: (r) => U.LABEL[r.status] }], rows: d.payments };
       case 'lunas': return { cols: [{ label: 'Status', get: (r) => U.LABEL[r.k] }, { label: 'Jumlah order', key: 'count' }, { label: 'Nilai order', key: 'total', money: M }, { label: 'Sudah dibayar', key: 'paid', money: M }, { label: 'Sisa tagihan', key: 'remaining', money: M }], rows: ['Paid', 'Partial', 'Unpaid'].map((k) => ({ k, ...d.payStatus[k] })) };
       default: return { cols: [{ label: 'Tanggal', key: 'date' }, { label: 'Kategori', key: 'category' }, { label: 'Produk', key: 'productName' }, { label: 'Catatan', key: 'note' }, { label: 'Nominal', key: 'amount', money: M }], rows: d.expenses };
@@ -939,12 +1117,18 @@
     const big = (k, v, sub, hl) => `<div class="card stat ${hl ? 'hl' : ''}"><div class="k">${k}</div><div class="v">${v}</div>${sub ? `<div class="s">${sub}</div>` : ''}</div>`;
     const flowMax = Math.max(s.pemasukan, s.totalPengeluaran, s.transaksi, 1);
     const fr = (label, v, color) => `<div class="fr"><span>${label}</span><div class="bar"><i style="width:${(v / flowMax) * 100}%;background:${color}"></i></div><b>${rp(v)}</b></div>`;
-    box.innerHTML = `<p class="small muted" style="margin:-4px 0 12px">Periode: <b style="color:var(--ink)">${esc(period)}</b></p>
+    box.innerHTML = `<p class="small muted" style="margin:-4px 0 12px">Periode: <b style="color:var(--ink)" id="fper">${esc(period)}</b></p>
       <div class="fin-grid">
         ${big('Total transaksi', rp(s.transaksi), `${s.orders} order · ${s.items} item · ${s.members} member`)}
         ${big('Pemasukan', rp(s.pemasukan), 'Pembayaran terkonfirmasi')}
         ${big('Belum lunas', rp(s.belumLunas), `${d.payStatus.Unpaid.count + d.payStatus.Partial.count} order belum lunas`)}
         ${big('Profit bersih', rp(s.profitBersih), `Estimasi jika lunas: ${rp(s.estimasiProfit)}`, true)}
+      </div>
+      <div class="fin-grid mini">
+        ${big('Total berat', U.fmtWeight(s.totalWeight || 0), 'Dari berat produk/variasi')}
+        ${big('Sudah CO Shopee', `${s.shopeeDone || 0} / ${(s.shopeeDone || 0) + (s.shopeeSent || 0) + (s.shopeeWaiting || 0)}`, `${s.shopeeSent || 0} link terkirim belum CO · ${s.shopeeWaiting || 0} perlu kirim link`)}
+        ${big('Sudah dikirim', `${s.shipped || 0} / ${s.orders}`, 'Order aktif yang sudah jalan')}
+        ${big('Bukti perlu dicek', String(s.pendingPayments || 0), 'Pembayaran menunggu konfirmasi')}
       </div>
       <div class="dash-grid" style="margin-bottom:18px">
         <section class="card card-pad"><div class="card-title"><h2>Arus keuangan</h2></div>
@@ -952,10 +1136,14 @@
           <div class="explain"><b>Cara hitung:</b> Profit bersih = Pemasukan − Total pengeluaran (uang yang benar-benar masuk dikurangi semua biaya). Estimasi profit = Total transaksi − Total pengeluaran (jika semua member sudah lunas). Order Cancelled tidak dihitung.</div>
         </section>
         <section class="card card-pad"><div class="card-title"><h2>Rincian pengeluaran</h2></div>
-          <dl class="kv"><dt>Modal produk${s.modalOtomatis ? `<div class="xs muted">${rp(s.modalOtomatis)} otomatis dari modal per item</div>` : ''}</dt><dd>${rp(s.modal)}</dd>
+          <dl class="kv"><dt>Modal produk${s.modalOtomatis ? `<div class="xs muted">${rp(s.modalOtomatis)} otomatis dari modal per item</div>` : ''}${s.pembelianSupplier ? `<div class="xs muted">${rp(s.pembelianSupplier)} dari pembelian supplier</div>` : ''}</dt><dd>${rp(s.modal)}</dd>
           <dt>Ongkir internasional</dt><dd>${rp(s.ongkirInternasional)}</dd><dt>Ongkir domestik</dt><dd>${rp(s.ongkirDomestik)}</dd>
-          <dt>Biaya tambahan</dt><dd>${rp(s.biayaTambahan)}</dd><dt>Lainnya</dt><dd>${rp(s.lainnya)}</dd>
+          <dt>Biaya tambahan</dt><dd>${rp(s.biayaTambahan)}</dd><dt>Biaya admin</dt><dd>${rp(s.biayaAdmin || 0)}</dd><dt>Lainnya</dt><dd>${rp(s.lainnya)}</dd>
           <dt class="total">Total pengeluaran</dt><dd class="total">${rp(s.totalPengeluaran)}</dd></dl>
+          <dl class="kv" style="margin-top:12px;padding-top:10px;border-top:1px dashed var(--line)">
+            <dt>Refund ke member<div class="xs muted">Sudah mengurangi pemasukan</div></dt><dd>${rp(s.refund || 0)}</dd>
+            <dt>Lebih bayar belum di-refund<div class="xs muted">${s.lebihBayarOrders || 0} order</div></dt><dd>${rp(s.lebihBayar || 0)}</dd>
+            <dt>Utang ke supplier</dt><dd${s.utangSupplier ? ' style="color:var(--bad)"' : ''}>${rp(s.utangSupplier || 0)}</dd></dl>
           ${s.diskon ? `<p class="xs muted" style="margin:10px 0 0">Diskon voucher ${rp(s.diskon)} sudah mengurangi total transaksi.</p>` : ''}
           ${s.ongkirDibayarMember ? `<p class="xs muted" style="margin:10px 0 0">Termasuk di total transaksi: ongkir & biaya tambahan yang ditagihkan ke member ${rp(s.ongkirDibayarMember)}.</p>` : ''}
         </section>
@@ -966,11 +1154,11 @@
       const el = document.getElementById('ftab');
       const head = st.tab === 'keluar' ? `<div class="row" style="margin-bottom:10px"><span class="small muted">Catat modal (jika tidak memakai modal per item), ongkir internasional & domestik, dan biaya lainnya.</span><span class="spacer"></span><button class="btn btn-primary btn-sm" id="exNew">${ico('plus', 15)} Pengeluaran</button></div>` : '';
       if (!t.rows.length) { el.innerHTML = head + empty('Belum ada data', 'Data untuk periode & filter ini masih kosong.'); el.querySelector('#exNew')?.addEventListener('click', () => expenseEditor(null, reload)); return; }
-      const totals = t.cols.map((c) => (c.money ? t.rows.reduce((a, r) => a + (Number(typeof c.get === 'function' ? c.get(r) : r[c.key]) || 0), 0) : null));
-      el.innerHTML = head + `<div class="tbl-wrap"><table class="tbl stack"><thead><tr>${t.cols.map((c) => `<th class="${c.money ? 'num' : ''}">${esc(c.label)}</th>`).join('')}${st.tab === 'keluar' ? '<th></th>' : ''}</tr></thead><tbody>
-        ${t.rows.map((r) => `<tr ${st.tab === 'order' ? `class="click" data-order="${esc(r.id)}"` : st.tab === 'bayar' ? `class="click" data-order="${esc(r.orderId)}"` : ''}>${t.cols.map((c, i) => { const v = typeof c.get === 'function' ? c.get(r) : r[c.key]; return td(c.label, c.money ? rp(v) : (c.key === 'status' ? badge(v) : esc(v ?? '')), (c.money ? 'num' : '') + (i === 0 ? ' first' : '')); }).join('')}
+      const totals = t.cols.map((c) => ((c.money || c.total) && !c.noTotal ? t.rows.reduce((a, r) => a + (Number(typeof c.get === 'function' ? c.get(r) : r[c.key]) || 0), 0) : null));
+      el.innerHTML = head + `<div class="tbl-wrap"><table class="tbl stack"><thead><tr>${t.cols.map((c) => `<th class="${c.money || c.total ? 'num' : ''}">${esc(c.label)}</th>`).join('')}${st.tab === 'keluar' ? '<th></th>' : ''}</tr></thead><tbody>
+        ${t.rows.map((r) => `<tr ${st.tab === 'order' ? `class="click" data-order="${esc(r.id)}"` : st.tab === 'bayar' ? `class="click" data-order="${esc(r.orderId)}"` : ''}>${t.cols.map((c, i) => { const v = typeof c.get === 'function' ? c.get(r) : r[c.key]; return td(c.label, c.money ? rp(v) : (c.key === 'status' ? badge(v) : esc(v ?? '')), (c.money || c.total ? 'num' : '') + (i === 0 ? ' first' : '') + (v === '' || v == null ? ' blank' : '')); }).join('')}
         ${st.tab === 'keluar' ? td('', `<div class="row" style="justify-content:flex-end;gap:4px;flex-wrap:nowrap"><button class="btn btn-plain btn-sm" data-exedit="${esc(r.id)}" aria-label="Edit">${ico('edit', 15)}</button><button class="btn btn-plain btn-sm" data-exdel="${esc(r.id)}" aria-label="Hapus">${ico('trash', 15)}</button></div>`, 'right') : ''}</tr>`).join('')}</tbody>
-        ${totals.some((x) => x != null) ? `<tfoot><tr>${t.cols.map((c, i) => `<td class="${c.money ? 'num' : ''}" data-l="${esc(c.label)}">${i === 0 ? 'Total' : totals[i] != null ? rp(totals[i]) : ''}</td>`).join('')}${st.tab === 'keluar' ? '<td></td>' : ''}</tr></tfoot>` : ''}</table></div>`;
+        ${totals.some((x) => x != null) ? `<tfoot><tr>${t.cols.map((c, i) => `<td class="${c.money ? 'num' : ''}" data-l="${esc(c.label)}">${i === 0 ? 'Total' : totals[i] != null ? (c.money ? rp(totals[i]) : totals[i].toLocaleString('id-ID')) : ''}</td>`).join('')}${st.tab === 'keluar' ? '<td></td>' : ''}</tr></tfoot>` : ''}</table></div>`;
       el.querySelector('#exNew')?.addEventListener('click', () => expenseEditor(null, reload));
       el.onclick = async (e) => {
         const ed = e.target.closest('[data-exedit]'); const dl = e.target.closest('[data-exdel]');
@@ -993,7 +1181,7 @@
       body: `<form id="xf" novalidate>
         <div class="field" data-f="category"><label class="req" for="x-c">Kategori</label><select class="select" id="x-c" name="category"><option value="">Pilih kategori…</option>${EXPENSE_CATS.map((c) => `<option ${isEdit && x.category === c ? 'selected' : ''}>${c}</option>`).join('')}</select>
           <span class="hint">“Modal produk” untuk pembayaran ke seller jika tidak mengisi modal per item di produk (agar tidak terhitung dua kali).</span></div>
-        <div class="grid-2"><div class="field" data-f="amount"><label class="req" for="x-a">Nominal</label><div class="prefix"><span>Rp</span><input class="input" id="x-a" name="amount" inputmode="numeric" value="${isEdit ? x.amount.toLocaleString('id-ID') : ''}"></div></div>
+        <div class="grid-2"><div class="field" data-f="amount"><label class="req" for="x-a">Nominal</label><div class="prefix"><span>${esc(U.curSymbol())}</span><input class="input" id="x-a" name="amount" inputmode="numeric" value="${isEdit ? x.amount.toLocaleString('id-ID') : ''}"></div></div>
         <div class="field" data-f="date"><label for="x-d">Tanggal</label><input class="input" id="x-d" type="date" name="date" value="${esc(isEdit ? x.date : localToday())}"></div></div>
         <div class="field"><label for="x-p">Terkait produk (opsional)</label><select class="select" id="x-p" name="productId">${productOptions(isEdit ? x.productId || '' : '', 'Umum / semua produk')}</select></div>
         <div class="field"><label for="x-n">Catatan</label><input class="input" id="x-n" name="note" value="${esc(isEdit ? x.note : '')}" placeholder="Contoh: Ongkir batch 1 dari Korea"></div>
@@ -1023,7 +1211,7 @@
         <div class="field"><label for="s-d">Deskripsi GO</label><textarea class="textarea" id="s-d" name="description">${esc(s.description)}</textarea></div>
         <div class="field"><span class="label">Logo</span>${uploadBox('logoWide', s.logoWide ? 'Ganti logo' : 'Upload logo', 'Logo memanjang, PNG transparan · tampil di header, hero & login', s.logoWide || '')}${s.logoWide ? '<label class="check small"><input type="checkbox" name="removeLogoWide" value="1"> Hapus logo</label>' : ''}</div>
         <div class="field"><span class="label">QRIS pembayaran</span>${uploadBox('qris', s.qris ? 'Ganti QRIS' : 'Upload QRIS', 'Tampil ke member saat bayar', s.qris || '')}${s.qris ? '<label class="check small"><input type="checkbox" name="removeQris" value="1"> Hapus QRIS</label>' : ''}</div>
-        <div class="field"><span class="label">Banner / cover</span>${uploadBox('banner', s.banner ? 'Ganti banner' : 'Upload banner', 'Rasio 4:3 atau 16:9 · maks 5 MB', s.banner || '')}${s.banner ? '<label class="check small"><input type="checkbox" name="removeBanner" value="1"> Hapus banner</label>' : ''}</div>
+        <div class="field"><span class="label">Banner / cover</span>${uploadBox('banner', s.banner ? 'Ganti banner' : 'Upload banner', 'Rasio 4:3 atau 16:9 · foto besar otomatis dikecilkan', s.banner || '')}${s.banner ? '<label class="check small"><input type="checkbox" name="removeBanner" value="1"> Hapus banner</label>' : ''}</div>
         <div class="grid-2"><div class="field" data-f="contact"><label class="req" for="s-c">WhatsApp admin</label><input class="input" id="s-c" name="contact" type="tel" value="${esc(s.contact)}"></div>
         <div class="field"><label for="s-i">Instagram</label><div class="prefix"><span>@</span><input class="input" id="s-i" name="instagram" value="${esc(s.instagram)}"></div></div></div>
         <div class="field"><label for="s-p">Info pembayaran</label><textarea class="textarea" id="s-p" name="paymentInfo" placeholder="BCA 1234567890 a.n. …">${esc(s.paymentInfo)}</textarea><span class="hint">Ditampilkan ke member setelah order & saat upload bukti bayar.</span></div>
@@ -1033,7 +1221,22 @@
           ${s.trackingKeySet ? '<label class="check small"><input type="checkbox" name="removeTrackingKey" value="1"> Matikan pelacakan otomatis</label>' : ''}
           <span class="hint">Aktifkan supaya member & admin bisa melihat riwayat paket langsung dari kurir (JNE, J&T, SiCepat, AnterAja, POS, dll). Daftar akun gratis di rajaongkir.com lalu salin API key “Shipping Cost”. Key ini tidak pernah ditampilkan ke member.</span></div>
         <div class="field" data-f="orderPrefix" style="max-width:220px"><label for="s-x">Prefix Order ID</label><input class="input mono" id="s-x" name="orderPrefix" maxlength="6" value="${esc(s.orderPrefix)}"><span class="hint">Contoh: GO → GO-261219-AB12</span></div>
+        <div class="section-label">Tampilan & mata uang</div>
+        <div class="field"><span class="label">Warna utama website</span>
+          <div class="swatches" id="swatches">${THEME_PRESETS.map(([n, col]) => `<button type="button" data-c="${col}" title="${n}" style="--c:${col}" class="${(s.theme?.color || '').toUpperCase() === col ? 'on' : ''}"><i></i>${n}</button>`).join('')}</div>
+          <div class="row" style="margin-top:8px"><input type="color" id="s-col" name="themeColor" value="${esc((s.theme && s.theme.color) || '#6E2139')}" aria-label="Pilih warna sendiri"><span class="small muted">atau pilih warna sendiri · warna pastel pink/biru/kuning tetap jadi aksen</span></div></div>
+        <div class="grid-2"><div class="field"><label for="s-font">Font judul</label><select class="select" id="s-font" name="themeFont">${THEME_FONTS.map((x) => `<option ${(s.theme?.font || 'Fredoka') === x ? 'selected' : ''}>${x}</option>`).join('')}</select></div>
+          <div class="field"><label for="s-cur">Mata uang</label><select class="select" id="s-cur" name="currency">${Object.entries(CUR_SYMBOLS).map(([k, v]) => `<option value="${k}" ${(s.currency || 'IDR') === k ? 'selected' : ''}>${k} (${v})</option>`).join('')}</select><span class="hint">Hanya mengubah simbol yang ditampilkan, tidak mengonversi nominal.</span></div></div>
+        <p class="hint" style="margin-top:-6px">Warna & font langsung dicoba di layar ini. Tekan Simpan supaya berlaku juga di halaman GO.</p>
         <div id="seterr"></div><button class="btn btn-primary" type="submit">Simpan pengaturan</button>
+      </form>
+      <div class="stack">
+      <form class="card card-pad" id="prf" novalidate>
+        <div class="card-title"><h2>Profil admin</h2></div>
+        <div class="field"><label for="pr-n">Nama tampilan</label><input class="input" id="pr-n" name="displayName" maxlength="60" value="${esc(s.adminProfile?.displayName || '')}"></div>
+        <div class="grid-2"><div class="field"><label for="pr-c">Kontak</label><input class="input" id="pr-c" name="contact" maxlength="30" value="${esc(s.adminProfile?.contact || '')}"></div>
+          <div class="field" data-f="email"><label for="pr-e">Email</label><input class="input" id="pr-e" name="email" type="email" maxlength="120" value="${esc(s.adminProfile?.email || '')}"></div></div>
+        <div id="prmsg"></div><button class="btn btn-ghost" type="submit">Simpan profil</button>
       </form>
       <form class="card card-pad" id="pwf" novalidate autocomplete="off">
         <div class="card-title"><h2>Akun admin</h2></div>
@@ -1042,7 +1245,41 @@
         <div class="field" data-f="newPassword"><label for="pw-n">Password baru</label><input class="input" id="pw-n" name="newPassword" type="password" autocomplete="new-password"><span class="hint">Minimal 8 karakter.</span></div>
         <div class="field" data-f="repeat"><label for="pw-r">Ulangi password baru</label><input class="input" id="pw-r" name="repeat" type="password" autocomplete="new-password"></div>
         <div id="pwmsg"></div><button class="btn btn-ghost" type="submit">Perbarui akun</button>
-      </form></div>`;
+      </form>
+      <section class="card card-pad">
+        <div class="card-title"><h2>Backup data</h2></div>
+        <p class="small muted" style="margin-top:0">Simpan semua data (produk, order, member, pembayaran, pengeluaran, supplier, voucher, testimoni, pengaturan) ke satu file. Simpan file-nya di Google Drive/HP. Foto tidak ikut di dalam file (tetap tersimpan di server).</p>
+        <div class="row"><button type="button" class="btn btn-primary btn-sm" id="bkDown">${ico('download', 15)} Download backup</button>
+          <label class="btn btn-ghost btn-sm" style="cursor:pointer">${ico('upload', 15)} Restore dari file<input type="file" id="bkUp" accept=".json,application/json" hidden></label></div>
+        <p class="xs muted" style="margin:8px 0 0">Restore akan <b>mengganti</b> semua data sekarang dengan isi file backup. Akun admin & API key tidak ikut berubah.</p>
+      </section>
+      </div></div>`;
+    const sw = document.getElementById('swatches'); const colIn = document.getElementById('s-col'); const fontIn = document.getElementById('s-font');
+    const preview = () => U.applyTheme({ color: colIn.value, font: fontIn.value });
+    sw.onclick = (e) => { const b = e.target.closest('[data-c]'); if (!b) return; colIn.value = b.dataset.c; sw.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b)); preview(); };
+    colIn.addEventListener('input', () => { sw.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x.dataset.c === colIn.value.toUpperCase())); preview(); });
+    fontIn.addEventListener('change', preview);
+    const prf = document.getElementById('prf');
+    prf.onsubmit = async (e) => {
+      e.preventDefault();
+      try { A.settings = (await api('/api/admin/settings', { method: 'PUT', body: { profile: { displayName: prf.displayName.value.trim(), contact: prf.contact.value.trim(), email: prf.email.value.trim() } } })).settings; setErrors(prf, null); document.getElementById('prmsg').innerHTML = '<div class="alert alert-ok">Profil tersimpan ♡</div>'; shell(); }
+      catch (x) { if (x.status === 401) return err(x); setErrors(prf, x.fields); document.getElementById('prmsg').innerHTML = `<div class="alert alert-bad">${esc(x.message)}</div>`; }
+    };
+    document.getElementById('bkDown').onclick = async () => {
+      try {
+        const b = await api('/api/admin/backup');
+        const txt = JSON.stringify(b, null, 1); download(`backup-${(A.settings.goName || 'go').replace(/[^\w]+/g, '-').toLowerCase()}-${localToday()}.json`, new Blob([txt], { type: 'application/json' }), txt);
+        toast('Backup diunduh ♡', 'ok');
+      } catch (x) { err(x); }
+    };
+    document.getElementById('bkUp').onchange = async (e) => {
+      const file = e.target.files[0]; e.target.value = '';
+      if (!file) return;
+      if (!(await dialog({ title: 'Restore data dari backup?', message: `Semua data sekarang akan DIGANTI dengan isi "${file.name}". Tindakan ini tidak bisa dibatalkan. Sebaiknya download backup data sekarang dulu.`, ok: 'Ganti dengan backup', danger: true }))) return;
+      const fd = new FormData(); fd.append('backup', file, file.name);
+      try { const r = await api('/api/admin/restore', { method: 'POST', form: fd }); toast(`Data dipulihkan: ${r.counts.orders || 0} order, ${r.counts.products || 0} produk`, 'ok'); A.products = []; pageSettings(c); }
+      catch (x) { err(x); }
+    };
     const f = document.getElementById('setf');
     let banner = null; const imgs = {};
     f.querySelectorAll('input[type=file]').forEach((inp) => bindUpload(inp, inp.closest('.upload').querySelector('.thumb'), { onFile: (x) => { if (inp.name === 'banner') banner = x; else imgs[inp.name] = x; } }));
@@ -1050,14 +1287,14 @@
     f.onsubmit = async (e) => {
       e.preventDefault();
       const fd = new FormData();
-      ['goName', 'tagline', 'description', 'contact', 'instagram', 'paymentInfo', 'terms', 'orderPrefix'].forEach((k) => fd.append(k, f[k].value));
+      ['goName', 'tagline', 'description', 'contact', 'instagram', 'paymentInfo', 'terms', 'orderPrefix', 'currency', 'themeColor', 'themeFont'].forEach((k) => fd.append(k, f[k].value));
       if (f.removeBanner && f.removeBanner.checked) fd.append('removeBanner', '1');
       if (f.trackingKey.value.trim()) fd.append('trackingKey', f.trackingKey.value.trim());
       if (f.removeTrackingKey && f.removeTrackingKey.checked) fd.append('removeTrackingKey', '1');
       if (banner) fd.append('banner', banner, banner.name);
       Object.entries(imgs).forEach(([k, x]) => fd.append(k, x, x.name));
       ['removeLogoWide', 'removeQris'].forEach((k) => { if (f[k] && f[k].checked) fd.append(k, '1'); });
-      try { A.settings = (await api('/api/admin/settings', { method: 'PUT', form: fd })).settings; toast('Pengaturan tersimpan', 'ok'); shell(); }
+      try { A.settings = (await api('/api/admin/settings', { method: 'PUT', form: fd })).settings; applyLook(); toast('Pengaturan tersimpan', 'ok'); shell(); }
       catch (x) { if (x.status === 401) return err(x); setErrors(f, x.fields); document.getElementById('seterr').innerHTML = `<div class="alert alert-bad">${esc(x.message)}</div>`; }
     };
     const pf = document.getElementById('pwf');
@@ -1117,7 +1354,7 @@
   const VSTATE = { aktif: 'b-ok', terjadwal: 'b-info', berakhir: 'b-gray', habis: 'b-warn', nonaktif: 'b-gray' };
   async function pageKonten(c) {
     const st = A.st.konten || (A.st.konten = { tab: 'voucher', tstatus: 'pending' });
-    c.innerHTML = `<div class="fade-in card card-pad"><div class="tabs" id="ktabs">${[['voucher', 'Voucher'], ['testimoni', 'Testimoni'], ['pengumuman', 'Pengumuman'], ['faq', 'FAQ & pesan']].map(([k, l]) => `<button data-t="${k}" class="${st.tab === k ? 'on' : ''}">${l}</button>`).join('')}</div><div id="kbody">${loader()}</div></div>`;
+    c.innerHTML = `<div class="fade-in card card-pad"><div class="tabs" id="ktabs">${[['voucher', 'Voucher'], ['testimoni', 'Testimoni'], ['pengumuman', 'Pengumuman'], ['faq', 'FAQ, pesan & Shopee']].map(([k, l]) => `<button data-t="${k}" class="${st.tab === k ? 'on' : ''}">${l}</button>`).join('')}</div><div id="kbody">${loader()}</div></div>`;
     const box = c.querySelector('#kbody');
     const show = async () => {
       box.innerHTML = loader();
@@ -1224,7 +1461,14 @@
       <div class="section-label">Template pesan pengingat tagihan</div>
       <textarea class="textarea" id="fqTpl" style="min-height:180px">${esc(s.reminderTemplate || '')}</textarea>
       <p class="hint">Kata kunci otomatis: <code>{nama}</code> <code>{go}</code> <code>{order}</code> <code>{total}</code> <code>{dibayar}</code> <code>{sisa}</code> <code>{link}</code></p>
+      <div class="section-label">Checkout Shopee</div>
+      <p class="small muted" style="margin-top:0">Link checkout dikirim per order dari detail order (atau langsung setelah kamu mengonfirmasi pembayaran), lalu tampil di Cek Pesanan member.</p>
+      <div class="field"><label for="fqNote">Keterangan checkout default</label><textarea class="textarea" id="fqNote" style="min-height:70px" maxlength="500">${esc(s.shopeeNoteDefault || '')}</textarea>
+        <span class="hint">Mengisi otomatis kolom keterangan saat kamu mengirim link (tetap bisa diubah per order). Kata otomatis: <code>{variasi}</code> (variasi pesanan member) <code>{nama}</code> <code>{order}</code></span></div>
+      <div class="field"><label for="fqShopTpl">Pesan WA "Kirim link CO"</label><textarea class="textarea" id="fqShopTpl" style="min-height:150px" maxlength="1500">${esc(s.shopeeTemplate || '')}</textarea>
+        <span class="hint">Kata otomatis: <code>{nama}</code> <code>{go}</code> <code>{order}</code> <code>{linkshopee}</code> <code>{keterangan}</code> <code>{link}</code> (link Cek Pesanan)</span></div>
       <button class="btn btn-primary" id="fqSave">Simpan FAQ & template</button>`;
+
     const rowsEl = box.querySelector('#fqRows');
     const draw = () => {
       rowsEl.innerHTML = faq.length ? faq.map((f, i) => `<div class="box faq-row" data-i="${i}">
@@ -1240,12 +1484,150 @@
     });
     box.querySelector('#fqAdd').onclick = () => { faq.push({ q: '', a: '' }); draw(); rowsEl.lastElementChild.querySelector('input').focus(); };
     box.querySelector('#fqSave').onclick = async () => {
-      try { await api('/api/admin/settings', { method: 'PUT', body: { faq: faq.filter((f) => f.q.trim() && f.a.trim()), reminderTemplate: box.querySelector('#fqTpl').value } }); toast('FAQ & template tersimpan ♡', 'ok'); }
+      try {
+        A.settings = (await api('/api/admin/settings', { method: 'PUT', body: { faq: faq.filter((f) => f.q.trim() && f.a.trim()), reminderTemplate: box.querySelector('#fqTpl').value,
+          shopeeNoteDefault: box.querySelector('#fqNote').value, shopeeTemplate: box.querySelector('#fqShopTpl').value } })).settings;
+        toast('FAQ & template tersimpan ♡', 'ok');
+      }
       catch (x) { err(x); }
     };
     draw();
   }
 
-  const PAGES = { dashboard: pageDashboard, orders: pageOrders, payments: pagePayments, members: pageMembers, products: pageProducts, shipping: pageShipping, finance: pageFinance, konten: pageKonten, settings: pageSettings };
+  /* ============================================================ */
+  /* Waiting list                                                  */
+  /* ============================================================ */
+  const WAIT_LABEL = { waiting: ['Menunggu', 'b-warn'], contacted: ['Sudah dihubungi', 'b-info'], converted: ['Jadi order', 'b-ok'], cancelled: ['Batal', 'b-gray'] };
+  async function pageWaitlist(c) {
+    await loadProducts();
+    const st = A.st.wait || (A.st.wait = { productId: '', status: 'waiting' });
+    c.innerHTML = `<div class="fade-in"><div class="toolbar">
+      <select class="select" id="wlp" aria-label="Produk">${productOptions(st.productId)}</select>
+      <div class="seg" id="wls">${[['waiting', 'Menunggu'], ['contacted', 'Dihubungi'], ['converted', 'Jadi order'], ['cancelled', 'Batal'], ['', 'Semua']].map(([v, l]) => `<button data-v="${v}" class="${st.status === v ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+      <p class="small muted" style="margin-top:0">Saat produk sold out atau ditutup, member bisa masuk waiting list dari halaman GO. Kalau ada slot (misalnya kuota ditambah atau ada yang batal), tap <b>Jadikan order</b> lalu kabari member lewat WA.</p>
+      <div id="wlbox">${loader()}</div></div>`;
+    const draw = async () => {
+      let d; try { d = await api('/api/admin/waitlist', { query: st }); } catch (e) { return err(e); }
+      const box = document.getElementById('wlbox'); if (!box) return;
+      box.innerHTML = d.waitlist.length ? `<div class="card"><div class="tbl-wrap"><table class="tbl stack"><thead><tr><th>#</th><th>Member</th><th>Produk</th><th>Status</th><th></th></tr></thead><tbody>${d.waitlist.map((w, i) => `<tr>
+        ${td('#', `<b>${i + 1}</b><div class="cell-sub">${fmtDateTime(w.createdAt)}</div>`, 'first')}
+        ${td('Member', `<div class="cell-main">${esc(w.name)}</div><div class="cell-sub">@${esc(w.username)} · ${esc(w.contact)}</div>${w.note ? `<div class="cell-sub">“${esc(w.note)}”</div>` : ''}`)}
+        ${td('Produk', `${esc(w.productName)}${w.variant ? ` <span class="muted">(${esc(w.variant)})</span>` : ''} ×${w.qty}`)}
+        ${td('Status', `<span class="badge ${WAIT_LABEL[w.status][1]}">${WAIT_LABEL[w.status][0]}</span>${w.orderId ? `<div class="cell-sub"><a href="#" data-order="${esc(w.orderId)}" class="mono">${esc(w.orderId)}</a></div>` : ''}`)}
+        ${td('', `<div class="row" style="justify-content:flex-end;gap:4px">${w.status !== 'converted' ? `<a class="btn btn-wa btn-sm" target="_blank" rel="noopener" data-wcontact="${esc(w.id)}" href="${waLink(w.contact, `Halo ${w.name}! ♡ Slot ${w.productName}${w.variant ? ` (${w.variant})` : ''} di ${A.settings.goName} sekarang tersedia untukmu. Mau lanjut order ${w.qty} pcs?`)}">${ico('wa', 15)}</a><button class="btn btn-ok btn-sm" data-wconv="${esc(w.id)}">Jadikan order</button>` : ''}${w.status === 'waiting' || w.status === 'contacted' ? `<button class="btn btn-plain btn-sm" data-wcancel="${esc(w.id)}">Batal</button>` : ''}<button class="btn btn-plain btn-sm" data-wdel="${esc(w.id)}" aria-label="Hapus">${ico('trash', 15)}</button></div>`, 'right')}
+      </tr>`).join('')}</tbody></table></div></div>` : `<div class="card">${empty('Waiting list kosong', 'Belum ada member yang menunggu slot.')}</div>`;
+    };
+    document.getElementById('wlp').onchange = (e) => { st.productId = e.target.value; draw(); };
+    document.getElementById('wls').onclick = (e) => { const b = e.target.closest('[data-v]'); if (!b) return; st.status = b.dataset.v; c.querySelectorAll('#wls button').forEach((x) => x.classList.toggle('on', x === b)); draw(); };
+    c.addEventListener('click', async (e) => {
+      const cv = e.target.closest('[data-wconv]'); const cn = e.target.closest('[data-wcancel]'); const dl = e.target.closest('[data-wdel]'); const ct = e.target.closest('[data-wcontact]');
+      try {
+        if (ct) { api(`/api/admin/waitlist/${ct.dataset.wcontact}`, { method: 'PATCH', body: { status: 'contacted' } }).then(() => setTimeout(draw, 300)).catch(() => {}); }
+        if (cv) { if (!(await dialog({ title: 'Jadikan order?', message: 'Order baru dibuat untuk member ini dengan status Pending. Kuota produk harus masih tersedia.', ok: 'Buat order' }))) return; const r = await api(`/api/admin/waitlist/${cv.dataset.wconv}/convert`, { method: 'POST' }); toast(`Order ${r.order.id} dibuat ♡`, 'ok'); draw(); }
+        if (cn) { await api(`/api/admin/waitlist/${cn.dataset.wcancel}`, { method: 'PATCH', body: { status: 'cancelled' } }); draw(); }
+        if (dl) { if (!(await dialog({ title: 'Hapus dari waiting list?', message: 'Data ini akan dihapus permanen.', ok: 'Hapus', danger: true }))) return; await api(`/api/admin/waitlist/${dl.dataset.wdel}`, { method: 'DELETE' }); toast('Dihapus'); draw(); }
+      } catch (x) { err(x); }
+    });
+    bindOrderRows(c);
+    draw();
+  }
+
+  /* ============================================================ */
+  /* Suppliers                                                     */
+  /* ============================================================ */
+  async function pageSuppliers(c) {
+    await loadProducts();
+    const st = A.st.sup || (A.st.sup = { tab: 'beli', supplierId: '', payStatus: '' });
+    c.innerHTML = `<div class="fade-in"><div class="card card-pad"><div class="row"><div class="tabs" id="sptabs"><button data-t="beli" class="${st.tab === 'beli' ? 'on' : ''}">Pembelian</button><button data-t="list" class="${st.tab === 'list' ? 'on' : ''}">Daftar supplier</button></div><span class="spacer"></span>
+      <button class="btn btn-ghost btn-sm" id="spnew">${ico('plus', 15)} Supplier</button><button class="btn btn-primary btn-sm" id="punew">${ico('plus', 15)} Catat pembelian</button></div><div id="spbox">${loader()}</div></div></div>`;
+    let sups = [];
+    const draw = async () => {
+      const box = document.getElementById('spbox'); if (!box) return;
+      try { sups = (await api('/api/admin/suppliers')).suppliers; } catch (e) { return err(e); }
+      if (st.tab === 'list') {
+        box.innerHTML = sups.length ? `<div class="tbl-wrap"><table class="tbl stack"><thead><tr><th>Supplier</th><th>Produk</th><th class="num">Pembelian</th><th class="num">Total</th><th class="num">Belum dibayar</th><th></th></tr></thead><tbody>${sups.map((x) => `<tr>
+          ${td('Supplier', `<div class="cell-main">${esc(x.name)}</div><div class="cell-sub">${esc(x.contact || '—')}</div>${x.note ? `<div class="cell-sub">${esc(x.note)}</div>` : ''}`, 'first')}
+          ${td('Produk', `<span class="small">${esc(x.products.join(', ') || '—')}</span>`)}
+          ${td('Pembelian', `${x.purchases}×${x.qty ? ` · ${x.qty} pcs` : ''}`, 'num')}
+          ${td('Total', rp(x.total), 'num')}
+          ${td('Belum dibayar', x.remaining ? `<b style="color:var(--bad)">${rp(x.remaining)}</b>` : '<span style="color:var(--ok)">Lunas</span>', 'num')}
+          ${td('', `<div class="row" style="justify-content:flex-end;gap:4px;flex-wrap:nowrap"><button class="btn btn-plain btn-sm" data-sedit="${esc(x.id)}" aria-label="Edit">${ico('edit', 15)}</button><button class="btn btn-plain btn-sm" data-sdel="${esc(x.id)}" aria-label="Hapus">${ico('trash', 15)}</button></div>`, 'right')}
+        </tr>`).join('')}</tbody></table></div>` : empty('Belum ada supplier', 'Tambahkan supplier tempat kamu membeli barang GO.');
+        return;
+      }
+      let d; try { d = await api('/api/admin/purchases', { query: { supplierId: st.supplierId, payStatus: st.payStatus } }); } catch (e) { return err(e); }
+      box.innerHTML = `<div class="toolbar" style="margin-top:12px"><select class="select" id="pusup" aria-label="Supplier"><option value="">Semua supplier</option>${sups.map((x) => `<option value="${esc(x.id)}" ${st.supplierId === x.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select>
+        <div class="seg" id="pustat">${[['', 'Semua'], ['Belum bayar', 'Belum bayar'], ['Sebagian', 'Sebagian'], ['Lunas', 'Lunas']].map(([v, l]) => `<button data-v="${v}" class="${st.payStatus === v ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+        <p class="sumline"><span>Total pembelian <b>${rp(d.total)}</b></span><span>Sudah dibayar <b>${rp(d.paid)}</b></span><span>Utang ke supplier <b style="color:var(--bad)">${rp(d.remaining)}</b></span></p>
+        <p class="small muted">Pembelian yang dihubungkan ke produk otomatis dipakai sebagai <b>modal produk itu</b> di rekap (menggantikan modal per item), jadi tidak terhitung dua kali.</p>
+        ${d.purchases.length ? `<div class="tbl-wrap"><table class="tbl stack"><thead><tr><th>Tanggal</th><th>Supplier</th><th>Barang</th><th class="num">Jumlah</th><th class="num">Total</th><th class="num">Dibayar</th><th>Status</th><th></th></tr></thead><tbody>${d.purchases.map((x) => `<tr>
+          ${td('Tanggal', fmtDate(x.date), 'first')}
+          ${td('Supplier', esc(x.supplierName))}
+          ${td('Barang', `${esc(x.productName || x.description)}${x.productName && x.description ? `<div class="cell-sub">${esc(x.description)}</div>` : ''}${x.note ? `<div class="cell-sub">${esc(x.note)}</div>` : ''}`)}
+          ${td('Jumlah', x.qty ? `${x.qty} × ${rp(x.unitCost)}` : '—', 'num')}
+          ${td('Total', rp(x.total), 'num')}
+          ${td('Dibayar', rp(x.paid), 'num')}
+          ${td('Status', `<span class="badge ${x.payStatus === 'Lunas' ? 'b-ok' : x.payStatus === 'Sebagian' ? 'b-warn' : 'b-bad'}">${x.payStatus}</span>`)}
+          ${td('', `<div class="row" style="justify-content:flex-end;gap:4px;flex-wrap:nowrap"><button class="btn btn-plain btn-sm" data-pued="${esc(x.id)}" aria-label="Edit">${ico('edit', 15)}</button><button class="btn btn-plain btn-sm" data-pudel="${esc(x.id)}" aria-label="Hapus">${ico('trash', 15)}</button></div>`, 'right')}
+        </tr>`).join('')}</tbody></table></div>` : empty('Belum ada pembelian', 'Catat pembelian barang ke supplier untuk melacak modal & utang.')}`;
+      box.querySelector('#pusup').onchange = (e) => { st.supplierId = e.target.value; draw(); };
+      box.querySelector('#pustat').onclick = (e) => { const b = e.target.closest('[data-v]'); if (!b) return; st.payStatus = b.dataset.v; draw(); };
+      box._purchases = d.purchases;
+    };
+    c.querySelector('#sptabs').onclick = (e) => { const b = e.target.closest('[data-t]'); if (!b) return; st.tab = b.dataset.t; c.querySelectorAll('#sptabs button').forEach((x) => x.classList.toggle('on', x === b)); draw(); };
+    c.querySelector('#spnew').onclick = () => supplierEditor(null, draw);
+    c.querySelector('#punew').onclick = () => { if (!sups.length) { toast('Tambahkan supplier dulu ya', 'bad'); return supplierEditor(null, draw); } purchaseEditor(null, sups, draw); };
+    c.addEventListener('click', async (e) => {
+      const se = e.target.closest('[data-sedit]'); const sd = e.target.closest('[data-sdel]'); const pe = e.target.closest('[data-pued]'); const pd = e.target.closest('[data-pudel]');
+      try {
+        if (se) supplierEditor(sups.find((x) => x.id === se.dataset.sedit), draw);
+        if (sd) { const x = sups.find((y) => y.id === sd.dataset.sdel); if (!(await dialog({ title: `Hapus ${x.name}?`, message: 'Supplier akan dihapus permanen.', ok: 'Hapus', danger: true }))) return; await api(`/api/admin/suppliers/${x.id}`, { method: 'DELETE' }); toast('Supplier dihapus'); draw(); }
+        if (pe) purchaseEditor(document.getElementById('spbox')._purchases.find((x) => x.id === pe.dataset.pued), sups, draw);
+        if (pd) { if (!(await dialog({ title: 'Hapus pembelian?', message: 'Catatan pembelian ini akan dihapus permanen dan rekap modal ikut berubah.', ok: 'Hapus', danger: true }))) return; await api(`/api/admin/purchases/${pd.dataset.pudel}`, { method: 'DELETE' }); toast('Pembelian dihapus'); draw(); }
+      } catch (x) { err(x); }
+    });
+    draw();
+  }
+  function supplierEditor(x, after) {
+    const isEdit = !!x;
+    const el = openSheet({ title: isEdit ? 'Edit supplier' : 'Supplier baru', onClose: after,
+      body: `<form id="spf" novalidate><div class="field" data-f="name"><label class="req" for="sp-n">Nama supplier</label><input class="input" id="sp-n" name="name" maxlength="80" value="${esc(isEdit ? x.name : '')}"></div>
+        <div class="field"><label for="sp-c">Kontak</label><input class="input" id="sp-c" name="contact" maxlength="120" value="${esc(isEdit ? x.contact : '')}" placeholder="WA / Instagram / email"></div>
+        <div class="field"><label for="sp-no">Catatan</label><textarea class="textarea" id="sp-no" name="note" maxlength="1000">${esc(isEdit ? x.note : '')}</textarea></div><div id="sperr"></div></form>`,
+      foot: '<button class="btn btn-ghost" data-close>Batal</button><button class="btn btn-primary" id="spsave">Simpan</button>' });
+    const f = el.querySelector('#spf');
+    el.querySelector('#spsave').onclick = async () => {
+      try { await api(isEdit ? `/api/admin/suppliers/${x.id}` : '/api/admin/suppliers', { method: isEdit ? 'PUT' : 'POST', body: { name: f.name.value, contact: f.contact.value, note: f.note.value } }); toast('Supplier tersimpan', 'ok'); closeSheet(); }
+      catch (y) { if (y.status === 401) return err(y); setErrors(f, y.fields); el.querySelector('#sperr').innerHTML = `<div class="alert alert-bad">${esc(y.message)}</div>`; }
+    };
+  }
+  function purchaseEditor(x, sups, after) {
+    const isEdit = !!x;
+    const el = openSheet({ title: isEdit ? 'Edit pembelian' : 'Catat pembelian ke supplier', onClose: after,
+      body: `<form id="puf" novalidate>
+        <div class="grid-2"><div class="field" data-f="supplierId"><label class="req" for="pu-s">Supplier</label><select class="select" id="pu-s" name="supplierId">${sups.map((y) => `<option value="${esc(y.id)}" ${isEdit && x.supplierId === y.id ? 'selected' : ''}>${esc(y.name)}</option>`).join('')}</select></div>
+          <div class="field" data-f="date"><label for="pu-d">Tanggal</label><input class="input" id="pu-d" name="date" type="date" value="${esc(isEdit ? x.date : U.localToday())}"></div></div>
+        <div class="field"><label for="pu-p">Produk GO</label><select class="select" id="pu-p" name="productId"><option value="">— Bukan produk GO (isi keterangan) —</option>${A.products.map((p) => `<option value="${esc(p.id)}" ${isEdit && x.productId === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></div>
+        <div class="field" data-f="description"><label for="pu-ds">Keterangan barang</label><input class="input" id="pu-ds" name="description" maxlength="200" value="${esc(isEdit ? x.description : '')}" placeholder="Contoh: Album ver A + B"></div>
+        <div class="grid-2"><div class="field" data-f="qty"><label for="pu-q">Jumlah</label><input class="input" id="pu-q" name="qty" type="number" min="0" value="${isEdit && x.qty ? x.qty : ''}"></div>
+          <div class="field"><label for="pu-u">Harga modal per item</label><div class="prefix"><span>${esc(U.curSymbol())}</span><input class="input" id="pu-u" name="unitCost" inputmode="numeric" value="${isEdit && x.unitCost ? x.unitCost.toLocaleString('id-ID') : ''}"></div></div></div>
+        <div class="grid-2"><div class="field" data-f="total"><label for="pu-t">Total pembelian</label><div class="prefix"><span>${esc(U.curSymbol())}</span><input class="input" id="pu-t" name="total" inputmode="numeric" value="${isEdit ? x.total.toLocaleString('id-ID') : ''}" placeholder="Otomatis jumlah × harga"></div><span class="hint">Isi manual jika ada ongkir/biaya dari supplier.</span></div>
+          <div class="field" data-f="paid"><label for="pu-pd">Sudah dibayar ke supplier</label><div class="prefix"><span>${esc(U.curSymbol())}</span><input class="input" id="pu-pd" name="paid" inputmode="numeric" value="${isEdit && x.paid ? x.paid.toLocaleString('id-ID') : ''}" placeholder="0"></div></div></div>
+        <div class="field"><label for="pu-n">Catatan</label><input class="input" id="pu-n" name="note" maxlength="500" value="${esc(isEdit ? x.note : '')}"></div>
+        <div id="puerr"></div></form>`,
+      foot: '<button class="btn btn-ghost" data-close>Batal</button><button class="btn btn-primary" id="pusave">Simpan</button>' });
+    const f = el.querySelector('#puf');
+    ['unitCost', 'total', 'paid'].forEach((k) => fmtInput(f[k]));
+    const auto = () => { if (!f.total.dataset.touched && f.qty.value && f.unitCost.value) f.total.value = (Number(f.qty.value) * money(f.unitCost.value)).toLocaleString('id-ID'); };
+    f.total.addEventListener('input', () => { f.total.dataset.touched = '1'; });
+    f.qty.addEventListener('input', auto); f.unitCost.addEventListener('input', auto);
+    el.querySelector('#pusave').onclick = async () => {
+      const body = { supplierId: f.supplierId.value, date: f.date.value, productId: f.productId.value, description: f.description.value, qty: f.qty.value, unitCost: money(f.unitCost.value), total: f.total.value ? money(f.total.value) : '', paid: money(f.paid.value), note: f.note.value };
+      try { await api(isEdit ? `/api/admin/purchases/${x.id}` : '/api/admin/purchases', { method: isEdit ? 'PUT' : 'POST', body }); toast('Pembelian tersimpan', 'ok'); closeSheet(); }
+      catch (y) { if (y.status === 401) return err(y); setErrors(f, y.fields); el.querySelector('#puerr').innerHTML = `<div class="alert alert-bad">${esc(y.message)}</div>`; }
+    };
+  }
+
+  const PAGES = { dashboard: pageDashboard, orders: pageOrders, payments: pagePayments, members: pageMembers, products: pageProducts, shipping: pageShipping, finance: pageFinance, konten: pageKonten, settings: pageSettings, waitlist: pageWaitlist, suppliers: pageSuppliers };
   boot();
 })();
